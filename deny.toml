@@ -1,0 +1,59 @@
+[graph]
+targets = [
+    "aarch64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu",
+]
+
+[advisories]
+# The tool parses untrusted input, so an unsound transitive dependency matters as much as a direct one
+unsound = "all"
+yanked = "deny"
+
+[licenses]
+allow = ["Apache-2.0", "MIT", "MPL-2.0"]
+exceptions = [
+    # Build-time only, through proc-macro2 and syn
+    { crate = "unicode-ident", allow = ["Unicode-3.0"] },
+]
+
+[licenses.private]
+ignore = true
+
+[bans]
+wildcards = "deny"
+deny = [
+    { crate = "ffmpeg-next", reason = "ffmpeg runs only as a subprocess fed clean PCM" },
+    { crate = "ffmpeg-sys-next", reason = "ffmpeg runs only as a subprocess fed clean PCM" },
+    { crate = "reqwest", reason = "No network client; etherloom fetches and uploads" },
+    { crate = "tokio", reason = "Synchronous by design; no async runtime" },
+    { crate = "ureq", reason = "No network client; etherloom fetches and uploads" },
+]
+
+# Keeps lossy decoders out of the binary
+[[bans.features]]
+crate = "symphonia"
+allow = ["aiff", "alac", "caf", "flac", "id3v2", "isomp4", "pcm", "wav"]
+exact = true
+
+# A new build script entering the graph fails until it is reviewed and listed here
+[bans.build]
+allow-build-scripts = [
+    { crate = "assert_cmd" },
+    { crate = "getrandom" },
+    { crate = "libc" },
+    { crate = "num-traits" },
+    { crate = "proc-macro2" },
+    { crate = "quote" },
+    { crate = "ref-cast" },
+    { crate = "rustix" },
+    { crate = "serde" },
+    { crate = "serde_core" },
+    { crate = "serde_json" },
+    { crate = "thiserror" },
+    { crate = "zmij" },
+]
+
+[sources]
+unknown-git = "deny"
+unknown-registry = "deny"

@@ -1,0 +1,21 @@
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+allow-unwrap-in-tests = true
+excessive-nesting-threshold = 4
+
+disallowed-methods = [
+    { path = "std::env::var", reason = "etherloom clears the environment; inputs come from arguments and the policy file" },
+    { path = "std::env::var_os", reason = "etherloom clears the environment; inputs come from arguments and the policy file" },
+    { path = "std::env::vars", reason = "etherloom clears the environment; inputs come from arguments and the policy file" },
+    { path = "std::env::vars_os", reason = "etherloom clears the environment; inputs come from arguments and the policy file" },
+    { path = "std::fs::File::create", reason = "Outputs are committed through the write-then-rename helper" },
+    { path = "std::fs::write", reason = "Outputs are committed through the write-then-rename helper" },
+    { path = "std::process::Command::new", reason = "Children start only in the subprocess module, which puts them in the tool's process group and feeds them clean PCM" },
+]
+
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "Iteration order varies between runs; use BTreeMap so outputs stay byte-reproducible" },
+    { path = "std::collections::HashSet", reason = "Iteration order varies between runs; use BTreeSet so outputs stay byte-reproducible" },
+]

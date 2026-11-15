@@ -1,0 +1,94 @@
+[workspace]
+members = ["xtask"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false
+rust-version = "1.97"
+
+# Levels stay at warn; `-D warnings` in the gate makes them fail
+[workspace.lints.rust]
+let_underscore_drop = "warn"
+redundant_lifetimes = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+trivial_numeric_casts = "warn"
+unit_bindings = "warn"
+unreachable_pub = "warn"
+unsafe_code = "forbid"
+unused_lifetimes = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+expect_used = "warn"
+get_unwrap = "warn"
+indexing_slicing = "warn"
+infinite_loop = "warn"
+let_underscore_must_use = "warn"
+lossy_float_literal = "warn"
+map_err_ignore = "warn"
+mod_module_files = "warn"
+panic = "warn"
+string_slice = "warn"
+todo = "warn"
+unimplemented = "warn"
+unused_result_ok = "warn"
+unwrap_in_result = "warn"
+unwrap_used = "warn"
+# Only main exits, so the exit-code contract lives in one place
+exit = "warn"
+# One writer owns stdout and stderr
+print_stderr = "warn"
+print_stdout = "warn"
+# A new refusal or warning code breaks every match that does not handle it
+wildcard_enum_match_arm = "warn"
+
+# Index math on untrusted input panics (exit 101, an internal bug) rather than wrapping into a wrong manifest
+[profile.release]
+debug = "line-tables-only"
+overflow-checks = true
+
+[package]
+name = "media-ingest"
+version = "0.1.0"
+description = "Validates an untrusted lossless upload and produces a normalized base, its measurements, the stream and the downloads"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { version = "4.6.7", features = ["derive"] }
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+symphonia = { version = "0.6.1", default-features = false, features = ["aiff", "alac", "caf", "flac", "id3v2", "isomp4", "pcm", "wav"] }
+thiserror = "2.0.21"
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "json", "std"] }
+
+[dev-dependencies]
+assert_cmd = "2.2.2"
+insta = "1.49.0"
+proptest = "1.12.0"
+
+# Temporary: added at the scaffold, each crate comes off this list in the step that first uses it
+[package.metadata.cargo-shear]
+ignored = [
+    "assert_cmd",
+    "insta",
+    "proptest",
+    "schemars",
+    "serde",
+    "serde_json",
+    "symphonia",
+    "thiserror",
+    "tracing",
+]
