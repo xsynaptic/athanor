@@ -3,22 +3,28 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::time::Instant;
 
+use rustix::time::{ClockId, clock_gettime};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use symphonia::core::audio::{Channels, GenericAudioBufferRef};
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::well_known::{
     CODEC_ID_AAC, CODEC_ID_AC3, CODEC_ID_ADPCM_G722, CODEC_ID_ADPCM_G726, CODEC_ID_ADPCM_G726LE,
-    CODEC_ID_ADPCM_IMA_QT, CODEC_ID_ADPCM_IMA_WAV, CODEC_ID_ADPCM_MS, CODEC_ID_DCA, CODEC_ID_EAC3,
-    CODEC_ID_FLAC, CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3, CODEC_ID_OPUS, CODEC_ID_PCM_ALAW,
-    CODEC_ID_PCM_MULAW, CODEC_ID_VORBIS, CODEC_ID_WMA,
+    CODEC_ID_ADPCM_IMA_QT, CODEC_ID_ADPCM_IMA_WAV, CODEC_ID_ADPCM_MS, CODEC_ID_ALAC, CODEC_ID_DCA,
+    CODEC_ID_EAC3, CODEC_ID_FLAC, CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3, CODEC_ID_OPUS,
+    CODEC_ID_PCM_ALAW, CODEC_ID_PCM_MULAW, CODEC_ID_VORBIS, CODEC_ID_WMA,
 };
-use symphonia::core::codecs::audio::{AudioCodecId, AudioDecoderOptions};
+use symphonia::core::codecs::audio::{
+    AudioCodecId, AudioCodecParameters, AudioDecoder, AudioDecoderOptions,
+};
 use symphonia::core::errors::Error as DecodeError;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
+use symphonia_common::apple::audio::alac::MagicCookie;
+
+use crate::policy::{DecodeBudget, Policy};
 
 const MIN_SAMPLE_RATE: u32 = 44_100;
 const MAX_SAMPLE_RATE: u32 = 192_000;
@@ -29,6 +35,8 @@ const MAX_BYTES: u64 = 4 << 30;
 // Provisional until the measurements step settles them
 const NEAR_SILENT_DBFS: f64 = -60.0;
 const CLIP_RUN: u32 = 3;
+const STOPPED_BY_FRAME_LIMIT: &str = "frame limit";
+const STOPPED_BY_BUDGET: &str = "decode budget";
 
 const LOSSY_CODECS: &[AudioCodecId] = &[
     CODEC_ID_AAC,
@@ -77,6 +85,7 @@ pub struct Report {
     pub refusal: Option<Notice>,
     pub warnings: Vec<Notice>,
     pub decode_seconds: f64,
+    pub decode_cpu_seconds: f64,
 }
 
 fn notice(code: &'static str, detail: impl Into<String>) -> Notice {
@@ -102,7 +111,7 @@ fn read_marker(path: &Path) -> io::Result<String> {
     clippy::missing_errors_doc,
     reason = "Prototype; step 4 narrows the public surface"
 )]
-pub fn probe(path: &Path) -> io::Result<Report> {
+pub fn probe(path: &Path, policy: &Policy) -> io::Result<Report> {
     let mut report = Report {
         bytes: std::fs::metadata(path)?.len(),
         marker: read_marker(path)?,
@@ -114,22 +123,40 @@ pub fn probe(path: &Path) -> io::Result<Report> {
         return Ok(report);
     }
     let started = Instant::now();
-    decode(path, &mut report)?;
+    decode(path, &mut report, &policy.decode_budget)?;
     report.decode_seconds = started.elapsed().as_secs_f64();
     classify(&mut report);
     Ok(report)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Prototype; split once the decode loop settles"
-)]
-fn decode(path: &Path, report: &mut Report) -> io::Result<()> {
+pub(crate) struct Source {
+    format: Box<dyn FormatReader>,
+    decoder: Box<dyn AudioDecoder>,
+    track_id: u32,
+    pub(crate) params: AudioCodecParameters,
+}
+
+impl Source {
+    pub(crate) fn next_buffer(&mut self) -> Result<Option<GenericAudioBufferRef<'_>>, DecodeError> {
+        loop {
+            let Some(packet) = self.format.next_packet()? else {
+                return Ok(None);
+            };
+            if packet.track_id != self.track_id {
+                continue;
+            }
+            return self.decoder.decode(&packet).map(Some);
+        }
+    }
+}
+
+// `None` with the refusal recorded when the file never reaches a decoder
+pub(crate) fn open(path: &Path, report: &mut Report) -> io::Result<Option<Source>> {
     let stream = MediaSourceStream::new(
         Box::new(File::open(path)?),
         MediaSourceStreamOptions::default(),
     );
-    let mut format = match symphonia::default::get_probe().probe(
+    let format = match symphonia::default::get_probe().probe(
         &Hint::new(),
         stream,
         FormatOptions::default(),
@@ -138,44 +165,80 @@ fn decode(path: &Path, report: &mut Report) -> io::Result<()> {
         Ok(format) => format,
         Err(error) => {
             report.refusal = Some(notice("unsupported_format", format!("{error}")));
-            return Ok(());
+            return Ok(None);
         }
     };
     report.container = Some(format.format_info().short_name);
 
     let Some(track) = format.default_track(TrackType::Audio) else {
         report.refusal = Some(notice("unsupported_format", "no audio track"));
-        return Ok(());
+        return Ok(None);
     };
     let track_id = track.id;
     report.claimed_frames = track.num_frames;
     let Some(CodecParameters::Audio(params)) = track.codec_params.clone() else {
         report.refusal = Some(notice("unsupported_format", "no audio codec parameters"));
-        return Ok(());
+        return Ok(None);
     };
     report.codec = Some(codec_name(params.codec));
     report.sample_rate = params.sample_rate;
     report.channels = params.channels.as_ref().map(Channels::count);
-    report.bits_per_sample = params.bits_per_sample;
+    report.bits_per_sample = params.bits_per_sample.filter(|bits| *bits > 0);
+    // CAF writes 0 and MP4 nothing for ALAC, whose depth lives in the magic cookie
+    if params.codec == CODEC_ID_ALAC && report.bits_per_sample.is_none() {
+        report.bits_per_sample = params
+            .extra_data
+            .as_deref()
+            .and_then(|cookie| MagicCookie::read(cookie).ok())
+            .map(|cookie| u32::from(cookie.bit_depth));
+    }
 
     // MP3 in a WAV demuxes and fails only at the decoder lookup, so the codec id decides
     if LOSSY_CODECS.contains(&params.codec) {
         report.refusal = Some(notice("lossy_codec", codec_name(params.codec)));
-        return Ok(());
+        return Ok(None);
     }
-    let mut decoder = match symphonia::default::get_codecs()
+    let decoder = match symphonia::default::get_codecs()
         .make_audio_decoder(&params, &AudioDecoderOptions::default().verify(true))
     {
         Ok(decoder) => decoder,
         Err(error) => {
             report.refusal = Some(notice("unsupported_format", format!("{error}")));
-            return Ok(());
+            return Ok(None);
         }
     };
+    Ok(Some(Source {
+        format,
+        decoder,
+        track_id,
+        params,
+    }))
+}
 
-    let bits = params.bits_per_sample.unwrap_or(32).clamp(1, 32);
+fn thread_cpu_seconds() -> f64 {
+    let now = clock_gettime(ClockId::ThreadCPUTime);
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "Seconds of CPU time stay far below 2^52"
+    )]
+    let seconds = now.tv_sec as f64 + now.tv_nsec as f64 / 1e9;
+    seconds
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Prototype; split once the decode loop settles"
+)]
+fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result<()> {
+    let Some(mut source) = open(path, report)? else {
+        return Ok(());
+    };
+    let codec = source.params.codec;
+    let bits = report.bits_per_sample.unwrap_or(32).clamp(1, 32);
     let full_scale = i32::MAX & !((1_i32 << (32 - bits)).wrapping_sub(1));
-    let frame_limit = u64::from(params.sample_rate.unwrap_or(MAX_SAMPLE_RATE)) * MAX_SECONDS;
+    let rate = source.params.sample_rate.unwrap_or(MAX_SAMPLE_RATE);
+    let frame_limit = u64::from(rate) * MAX_SECONDS;
+    let started_cpu = thread_cpu_seconds();
     let mut hasher = Sha256::new();
     let mut ints: Vec<i32> = Vec::new();
     let mut floats: Vec<f64> = Vec::new();
@@ -185,19 +248,9 @@ fn decode(path: &Path, report: &mut Report) -> io::Result<()> {
     let mut runs: Vec<u32> = Vec::new();
 
     loop {
-        let packet = match format.next_packet() {
-            Ok(Some(packet)) => packet,
+        let buffer = match source.next_buffer() {
+            Ok(Some(buffer)) => buffer,
             Ok(None) => break,
-            Err(error) => {
-                report.stopped_by = Some(describe(&error));
-                break;
-            }
-        };
-        if packet.track_id != track_id {
-            continue;
-        }
-        let buffer = match decoder.decode(&packet) {
-            Ok(buffer) => buffer,
             Err(error) => {
                 report.stopped_by = Some(describe(&error));
                 break;
@@ -249,15 +302,25 @@ fn decode(path: &Path, report: &mut Report) -> io::Result<()> {
         }
         hasher.update(&bytes);
         if report.decoded_frames > frame_limit {
-            report.stopped_by = Some("frame limit".to_owned());
+            report.stopped_by = Some(STOPPED_BY_FRAME_LIMIT.to_owned());
+            break;
+        }
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "Frame counts stay far below 2^52"
+        )]
+        let audio_seconds = report.decoded_frames as f64 / f64::from(rate);
+        report.decode_cpu_seconds = thread_cpu_seconds() - started_cpu;
+        if !budget.allows(report.decode_cpu_seconds, audio_seconds) {
+            report.stopped_by = Some(STOPPED_BY_BUDGET.to_owned());
             break;
         }
     }
 
-    report.md5 = match decoder.finalize().verify_ok {
+    report.md5 = match source.decoder.finalize().verify_ok {
         Some(true) => "match",
         Some(false) => "mismatch",
-        None if params.codec == CODEC_ID_FLAC => "absent",
+        None if codec == CODEC_ID_FLAC => "absent",
         None => "n/a",
     };
     report.pcm_sha256 = Some(
@@ -357,17 +420,27 @@ fn refusal(report: &Report) -> Option<Notice> {
     {
         return Some(notice("bit_depth_too_low", format!("{bits} bits")));
     }
-    if report.md5 == "mismatch" {
-        return Some(notice("corrupt", "FLAC MD5 mismatch"));
-    }
     if let Some(stopped_by) = &report.stopped_by {
-        if stopped_by == "frame limit" {
+        if stopped_by == STOPPED_BY_FRAME_LIMIT {
             return Some(notice("too_long", format!("over {MAX_SECONDS} s")));
+        }
+        if stopped_by == STOPPED_BY_BUDGET {
+            return Some(notice(
+                "decode_too_slow",
+                format!(
+                    "{:.1} s of CPU for {} frames",
+                    report.decode_cpu_seconds, report.decoded_frames
+                ),
+            ));
         }
         if stopped_by.starts_with("io: UnexpectedEof") {
             return Some(notice("truncated", stopped_by.clone()));
         }
         return Some(notice("corrupt", stopped_by.clone()));
+    }
+    // After the stops, since an MD5 over a decode cut short always mismatches
+    if report.md5 == "mismatch" {
+        return Some(notice("corrupt", "FLAC MD5 mismatch"));
     }
     if let Some(claimed) = report.claimed_frames
         && report.decoded_frames < claimed

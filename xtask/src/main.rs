@@ -4,6 +4,7 @@
     reason = "A dev tool that reads CARGO, runs cargo and archive tools, writes files and reports to the terminal; the shipped binary's I/O rules do not apply"
 )]
 
+mod base_compare;
 mod corpus;
 mod fixtures;
 mod local_fixtures;
@@ -13,7 +14,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "usage: cargo xtask <check|fix|audit|fixtures|local-fixtures|corpus <dir>>";
+const USAGE: &str =
+    "usage: cargo xtask <check|fix|audit|fixtures|local-fixtures|corpus <dir>|base-compare <dir>>";
 
 const CHECK_STEPS: &[&[&str]] = &[
     &["fmt", "--all", "--check"],
@@ -52,7 +54,9 @@ fn main() -> ExitCode {
     let mut args = env::args().skip(1);
     let task = args.next();
     let argument = args.next();
-    if args.next().is_some() || (argument.is_some() != (task.as_deref() == Some("corpus"))) {
+    if args.next().is_some()
+        || (argument.is_some() != matches!(task.as_deref(), Some("corpus" | "base-compare")))
+    {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     }
@@ -64,6 +68,7 @@ fn main() -> ExitCode {
         Some("fixtures") => fixtures::write(),
         Some("local-fixtures") => local_fixtures::cut(),
         Some("corpus") => corpus::run(argument.as_deref().unwrap_or_default()),
+        Some("base-compare") => base_compare::run(argument.as_deref().unwrap_or_default()),
         Some(_) | None => {
             eprintln!("{USAGE}");
             false

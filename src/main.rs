@@ -1,7 +1,9 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use media_ingest::policy;
+use serde_json::json;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -12,7 +14,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    Probe { path: PathBuf },
+    Probe {
+        path: PathBuf,
+    },
+    Ingest {
+        path: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 #[expect(
@@ -26,22 +35,34 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .init();
     let cli = Cli::parse();
-    match cli.command {
-        Command::Probe { path } => match media_ingest::probe::probe(&path) {
-            Ok(report) => match serde_json::to_string(&report) {
-                Ok(json) => {
-                    println!("{json}");
-                    ExitCode::SUCCESS
-                }
-                Err(error) => {
-                    eprintln!("{error}");
-                    ExitCode::from(70)
-                }
-            },
-            Err(error) => {
-                eprintln!("{}: {error}", path.display());
-                ExitCode::from(70)
+    let result = match &cli.command {
+        Command::Probe { path } => {
+            media_ingest::probe::probe(path, &policy::DEFAULT).map(|report| (json!(report), true))
+        }
+        Command::Ingest { path, out } => ingest(path, out),
+    };
+    match result {
+        Ok((output, accepted)) => {
+            println!("{output}");
+            if accepted {
+                return ExitCode::SUCCESS;
             }
-        },
+            ExitCode::from(65)
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::from(70)
+        }
     }
+}
+
+fn ingest(path: &Path, out: &Path) -> std::io::Result<(serde_json::Value, bool)> {
+    let policy = policy::DEFAULT;
+    let report = media_ingest::probe::probe(path, &policy)?;
+    if report.refusal.is_some() {
+        return Ok((json!({ "probe": report }), false));
+    }
+    std::fs::create_dir_all(out)?;
+    let base = media_ingest::base::make(path, &report, &out.join("base.flac"), &policy.base)?;
+    Ok((json!({ "probe": report, "base": base }), true))
 }

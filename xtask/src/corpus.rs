@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::workspace_root;
 
-const IMAGE: &str = "media-ingest-toolbox";
+pub(crate) const IMAGE: &str = "media-ingest-toolbox";
 const CONTAINER: &str = "media-ingest-corpus";
 const SKIPPED_EXTENSIONS: &[&str] = &[
     "accurip", "bmp", "cue", "db", "ds_store", "ffp", "gif", "htm", "html", "ini", "jpeg", "jpg",
@@ -114,13 +114,13 @@ fn cargo() -> std::ffi::OsString {
     std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
 }
 
-fn extension(path: &Path) -> String {
+pub(crate) fn extension(path: &Path) -> String {
     path.extension().map_or_else(String::new, |extension| {
         extension.to_string_lossy().to_lowercase()
     })
 }
 
-fn unpack(archive: &Path, work: &Path) -> Result<PathBuf, Box<dyn Error>> {
+pub(crate) fn unpack(archive: &Path, work: &Path) -> Result<PathBuf, Box<dyn Error>> {
     if work.exists() {
         fs::remove_dir_all(work)?;
     }
@@ -146,7 +146,7 @@ fn unpack(archive: &Path, work: &Path) -> Result<PathBuf, Box<dyn Error>> {
     Ok(work.to_path_buf())
 }
 
-fn members(group: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+pub(crate) fn members(group: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
     let mut found = Vec::new();
     let mut pending = vec![group.to_path_buf()];
     while let Some(directory) = pending.pop() {
@@ -279,7 +279,7 @@ fn ffmpeg(member: &str, codec: &str) -> Result<Value, Box<dyn Error + Send + Syn
     }))
 }
 
-fn status(command: &mut Command) -> Result<(), Box<dyn Error>> {
+pub(crate) fn status(command: &mut Command) -> Result<(), Box<dyn Error>> {
     let program = command.get_program().to_string_lossy().into_owned();
     let result = command
         .status()

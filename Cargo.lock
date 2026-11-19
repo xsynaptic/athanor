@@ -570,11 +570,13 @@ dependencies = [
  "fixture-gen",
  "insta",
  "proptest",
+ "rustix",
  "schemars",
  "serde",
  "serde_json",
  "sha2",
  "symphonia",
+ "symphonia-common",
  "thiserror",
  "tracing",
  "tracing-subscriber",
@@ -1275,6 +1277,7 @@ version = "0.1.0"
 dependencies = [
  "fixture-gen",
  "serde_json",
+ "symphonia",
 ]
 
 [[package]]
