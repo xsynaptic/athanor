@@ -4,6 +4,7 @@
     reason = "A dev tool that reads CARGO, runs cargo and archive tools, writes files and reports to the terminal; the shipped binary's I/O rules do not apply"
 )]
 
+mod corpus;
 mod fixtures;
 mod local_fixtures;
 
@@ -12,7 +13,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "usage: cargo xtask <check|fix|audit|fixtures|local-fixtures>";
+const USAGE: &str = "usage: cargo xtask <check|fix|audit|fixtures|local-fixtures|corpus <dir>>";
 
 const CHECK_STEPS: &[&[&str]] = &[
     &["fmt", "--all", "--check"],
@@ -50,7 +51,8 @@ const AUDIT_STEPS: &[&[&str]] = &[&["deny", "--locked", "check", "advisories", "
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
     let task = args.next();
-    if args.next().is_some() {
+    let argument = args.next();
+    if args.next().is_some() || (argument.is_some() != (task.as_deref() == Some("corpus"))) {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     }
@@ -61,6 +63,7 @@ fn main() -> ExitCode {
         Some("audit") => run_steps(AUDIT_STEPS),
         Some("fixtures") => fixtures::write(),
         Some("local-fixtures") => local_fixtures::cut(),
+        Some("corpus") => corpus::run(argument.as_deref().unwrap_or_default()),
         Some(_) | None => {
             eprintln!("{USAGE}");
             false

@@ -11,3 +11,4 @@ workspace = true
 
 [dependencies]
 fixture-gen = { path = "../fixture-gen" }
+serde_json = "1.0.154"

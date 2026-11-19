@@ -39,7 +39,7 @@ deny = [
 # Keeps lossy decoders out of the binary
 [[bans.features]]
 crate = "symphonia"
-allow = ["aiff", "alac", "caf", "flac", "id3v2", "isomp4", "pcm", "wav"]
+allow = ["aiff", "alac", "caf", "flac", "id3v2", "isomp4", "ogg", "pcm", "wav"]
 exact = true
 
 # A new build script entering the graph fails until it is reviewed and listed here
