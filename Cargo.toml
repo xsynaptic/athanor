@@ -1,11 +1,11 @@
 [workspace]
-members = ["xtask"]
+members = ["fixture-gen", "xtask"]
 
 [workspace.package]
 edition = "2024"
 license = "MIT"
 publish = false
-rust-version = "1.97"
+rust-version = "1.100"
 
 # Levels stay at warn; `-D warnings` in the gate makes them fail
 [workspace.lints.rust]
@@ -15,10 +15,16 @@ rust_2018_idioms = { level = "warn", priority = -1 }
 trivial_numeric_casts = "warn"
 unit_bindings = "warn"
 unreachable_pub = "warn"
+# `#[expect]` can't lift `forbid`; a workspace with one unsafe crate sets `warn` and that crate expects it
 unsafe_code = "forbid"
 unused_lifetimes = "warn"
 unused_qualifications = "warn"
 
+# cargo-shear owns unused dependencies
+[workspace.lints.cargo]
+unused_dependencies = "allow"
+
+# Restriction lints are cherry-picked; the whole group contradicts itself
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 allow_attributes = "warn"
@@ -46,6 +52,13 @@ print_stderr = "warn"
 print_stdout = "warn"
 # A new refusal or warning code breaks every match that does not handle it
 wildcard_enum_match_arm = "warn"
+
+# Fixture tests ran 35 s unoptimized and 1.6 s here; overflow checks and debug assertions stay on
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.fixture-gen]
+opt-level = 3
 
 # Index math on untrusted input panics (exit 101, an internal bug) rather than wrapping into a wrong manifest
 [profile.release]
@@ -76,6 +89,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 
 [dev-dependencies]
 assert_cmd = "2.2.2"
+fixture-gen = { path = "fixture-gen" }
 insta = "1.49.0"
 proptest = "1.12.0"
 

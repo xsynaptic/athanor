@@ -1,0 +1,16 @@
+[package]
+name = "fixture-gen"
+version = "0.1.0"
+description = "Builds the synthetic test fixtures in memory, so no generated audio is committed"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aifc = "0.7.0"
+alac-encoder = "0.3.0"
+flacenc = { version = "0.5.1", default-features = false }

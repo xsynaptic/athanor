@@ -16,12 +16,18 @@ exceptions = [
     # Build-time only, through proc-macro2 and syn
     { crate = "unicode-ident", allow = ["Unicode-3.0"] },
 ]
+# The allowlist is policy, not a record of what's in use
+unused-allowed-license = "allow"
 
 [licenses.private]
 ignore = true
 
 [bans]
+# A duplicate usually waits on an upstream release; failing on it trains reflex `skip` entries
+multiple-versions = "allow"
 wildcards = "deny"
+# Workspace path dependencies carry no version; this applies only to unpublished crates
+allow-wildcard-paths = true
 deny = [
     { crate = "ffmpeg-next", reason = "ffmpeg runs only as a subprocess fed clean PCM" },
     { crate = "ffmpeg-sys-next", reason = "ffmpeg runs only as a subprocess fed clean PCM" },
@@ -40,13 +46,17 @@ exact = true
 [bans.build]
 allow-build-scripts = [
     { crate = "assert_cmd" },
+    { crate = "flacenc" },
+    { crate = "generic-array" },
     { crate = "getrandom" },
+    { crate = "heapless" },
     { crate = "libc" },
     { crate = "num-traits" },
     { crate = "proc-macro2" },
     { crate = "quote" },
     { crate = "ref-cast" },
     { crate = "rustix" },
+    { crate = "rustversion" },
     { crate = "serde" },
     { crate = "serde_core" },
     { crate = "serde_json" },

@@ -1,3 +1,4 @@
+# The restriction lints guard shipped code; a test may unwrap, index, panic and print
 allow-expect-in-tests = true
 allow-indexing-slicing-in-tests = true
 allow-panic-in-tests = true

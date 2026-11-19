@@ -1,20 +1,25 @@
 #![expect(
     clippy::disallowed_methods,
     clippy::print_stderr,
-    reason = "A dev tool that reads CARGO, runs cargo and reports to the terminal; the shipped binary's I/O rules do not apply"
+    reason = "A dev tool that reads CARGO, runs cargo and archive tools, writes files and reports to the terminal; the shipped binary's I/O rules do not apply"
 )]
+
+mod fixtures;
+mod local_fixtures;
 
 use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "usage: cargo xtask <check|fix>";
+const USAGE: &str = "usage: cargo xtask <check|fix|audit|fixtures|local-fixtures>";
 
 const CHECK_STEPS: &[&[&str]] = &[
     &["fmt", "--all", "--check"],
     &["shear", "--locked", "--deny-warnings"],
-    &["deny", "--locked", "check"],
+    &[
+        "deny", "--locked", "check", "bans", "licenses", "sources", "-D", "warnings",
+    ],
     &[
         "clippy",
         "--workspace",
@@ -40,6 +45,8 @@ const FIX_STEPS: &[&[&str]] = &[
     ],
 ];
 
+const AUDIT_STEPS: &[&[&str]] = &[&["deny", "--locked", "check", "advisories", "-D", "warnings"]];
+
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
     let task = args.next();
@@ -51,6 +58,9 @@ fn main() -> ExitCode {
     let succeeded = match task.as_deref() {
         Some("check") => run_steps(CHECK_STEPS),
         Some("fix") => run_steps(FIX_STEPS) && run_steps(CHECK_STEPS),
+        Some("audit") => run_steps(AUDIT_STEPS),
+        Some("fixtures") => fixtures::write(),
+        Some("local-fixtures") => local_fixtures::cut(),
         Some(_) | None => {
             eprintln!("{USAGE}");
             false
@@ -62,10 +72,14 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
 // Output shows only on failure, so a passing step never buries the one that failed
 fn run_steps(steps: &[&[&str]]) -> bool {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let workspace_root = workspace_root();
 
     for step in steps {
         let output = match Command::new(&cargo)
