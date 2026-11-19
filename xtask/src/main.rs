@@ -8,14 +8,14 @@ mod base_compare;
 mod corpus;
 mod fixtures;
 mod local_fixtures;
+mod measure_compare;
 
 use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str =
-    "usage: cargo xtask <check|fix|audit|fixtures|local-fixtures|corpus <dir>|base-compare <dir>>";
+const USAGE: &str = "usage: cargo xtask <check|fix|audit|fixtures|local-fixtures|corpus <dir>|base-compare <dir>|measure-compare <dir>>";
 
 const CHECK_STEPS: &[&[&str]] = &[
     &["fmt", "--all", "--check"],
@@ -55,7 +55,11 @@ fn main() -> ExitCode {
     let task = args.next();
     let argument = args.next();
     if args.next().is_some()
-        || (argument.is_some() != matches!(task.as_deref(), Some("corpus" | "base-compare")))
+        || (argument.is_some()
+            != matches!(
+                task.as_deref(),
+                Some("corpus" | "base-compare" | "measure-compare")
+            ))
     {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
@@ -69,6 +73,7 @@ fn main() -> ExitCode {
         Some("local-fixtures") => local_fixtures::cut(),
         Some("corpus") => corpus::run(argument.as_deref().unwrap_or_default()),
         Some("base-compare") => base_compare::run(argument.as_deref().unwrap_or_default()),
+        Some("measure-compare") => measure_compare::run(argument.as_deref().unwrap_or_default()),
         Some(_) | None => {
             eprintln!("{USAGE}");
             false

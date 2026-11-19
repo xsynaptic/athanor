@@ -32,9 +32,6 @@ const MIN_BITS: u32 = 16;
 const MAX_CHANNELS: usize = 2;
 const MAX_SECONDS: u64 = 8 * 3600;
 const MAX_BYTES: u64 = 4 << 30;
-// Provisional until the measurements step settles them
-const NEAR_SILENT_DBFS: f64 = -60.0;
-const CLIP_RUN: u32 = 3;
 const STOPPED_BY_FRAME_LIMIT: &str = "frame limit";
 const STOPPED_BY_BUDGET: &str = "decode budget";
 
@@ -81,7 +78,6 @@ pub struct Report {
     pub pcm_sha256: Option<String>,
     pub stopped_by: Option<String>,
     pub peak_dbfs: Option<f64>,
-    pub clip_runs: u64,
     pub refusal: Option<Notice>,
     pub warnings: Vec<Notice>,
     pub decode_seconds: f64,
@@ -225,17 +221,11 @@ fn thread_cpu_seconds() -> f64 {
     seconds
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Prototype; split once the decode loop settles"
-)]
 fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result<()> {
     let Some(mut source) = open(path, report)? else {
         return Ok(());
     };
     let codec = source.params.codec;
-    let bits = report.bits_per_sample.unwrap_or(32).clamp(1, 32);
-    let full_scale = i32::MAX & !((1_i32 << (32 - bits)).wrapping_sub(1));
     let rate = source.params.sample_rate.unwrap_or(MAX_SAMPLE_RATE);
     let frame_limit = u64::from(rate) * MAX_SECONDS;
     let started_cpu = thread_cpu_seconds();
@@ -245,7 +235,6 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
     let mut singles: Vec<f32> = Vec::new();
     let mut bytes: Vec<u8> = Vec::new();
     let mut peak = 0.0_f64;
-    let mut runs: Vec<u32> = Vec::new();
 
     loop {
         let buffer = match source.next_buffer() {
@@ -259,27 +248,23 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
         let channels = buffer.spec().channels().count().max(1);
         report.sample_rate = Some(buffer.spec().rate());
         report.channels = Some(channels);
-        runs.resize(channels, 0);
         report.decoded_frames += u64::try_from(buffer.frames()).unwrap_or(u64::MAX);
         bytes.clear();
         match buffer {
             GenericAudioBufferRef::F32(_) => {
                 report.sample_format = Some("f32");
                 buffer.copy_to_vec_interleaved(&mut singles);
-                for (index, sample) in singles.iter().enumerate() {
+                for sample in &singles {
                     bytes.extend_from_slice(&sample.to_le_bytes());
-                    let magnitude = f64::from(sample.abs());
-                    peak = peak.max(magnitude);
-                    track_clip(&mut runs, index % channels, magnitude >= 1.0, report);
+                    peak = peak.max(f64::from(sample.abs()));
                 }
             }
             GenericAudioBufferRef::F64(_) => {
                 report.sample_format = Some("f64");
                 buffer.copy_to_vec_interleaved(&mut floats);
-                for (index, sample) in floats.iter().enumerate() {
+                for sample in &floats {
                     bytes.extend_from_slice(&sample.to_le_bytes());
                     peak = peak.max(sample.abs());
-                    track_clip(&mut runs, index % channels, sample.abs() >= 1.0, report);
                 }
             }
             GenericAudioBufferRef::U8(_)
@@ -292,11 +277,9 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
             | GenericAudioBufferRef::S32(_) => {
                 report.sample_format = Some("int");
                 buffer.copy_to_vec_interleaved(&mut ints);
-                for (index, sample) in ints.iter().enumerate() {
+                for sample in &ints {
                     bytes.extend_from_slice(&sample.to_le_bytes());
                     peak = peak.max(f64::from(*sample).abs() / 2_147_483_648.0);
-                    let pinned = *sample >= full_scale || *sample == i32::MIN;
-                    track_clip(&mut runs, index % channels, pinned, report);
                 }
             }
         }
@@ -337,20 +320,6 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
     Ok(())
 }
 
-fn track_clip(runs: &mut [u32], channel: usize, pinned: bool, report: &mut Report) {
-    let Some(run) = runs.get_mut(channel) else {
-        return;
-    };
-    if !pinned {
-        *run = 0;
-        return;
-    }
-    *run += 1;
-    if *run == CLIP_RUN {
-        report.clip_runs += 1;
-    }
-}
-
 fn describe(error: &DecodeError) -> String {
     if let DecodeError::IoError(io) = error {
         return format!("io: {:?}: {io}", io.kind());
@@ -381,22 +350,6 @@ fn classify(report: &mut Report) {
         report
             .warnings
             .push(notice("checksum_absent", "FLAC MD5 unset"));
-    }
-    if report.clip_runs > 0 {
-        report.warnings.push(notice(
-            "clipping",
-            format!(
-                "{} runs of {CLIP_RUN}+ samples at full scale",
-                report.clip_runs
-            ),
-        ));
-    }
-    if let Some(peak) = report.peak_dbfs
-        && peak < NEAR_SILENT_DBFS
-    {
-        report
-            .warnings
-            .push(notice("near_silent", format!("peak {peak:.1} dBFS")));
     }
 }
 

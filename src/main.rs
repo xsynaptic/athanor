@@ -63,6 +63,11 @@ fn ingest(path: &Path, out: &Path) -> std::io::Result<(serde_json::Value, bool)>
         return Ok((json!({ "probe": report }), false));
     }
     std::fs::create_dir_all(out)?;
-    let base = media_ingest::base::make(path, &report, &out.join("base.flac"), &policy.base)?;
-    Ok((json!({ "probe": report, "base": base }), true))
+    let base_path = out.join("base.flac");
+    let base = media_ingest::base::make(path, &report, &base_path, &policy.base)?;
+    let measurements = media_ingest::measure::measure(&base_path, out)?;
+    Ok((
+        json!({ "probe": report, "base": base, "measurements": measurements }),
+        true,
+    ))
 }

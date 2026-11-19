@@ -3,12 +3,13 @@ use std::process::{Command, Stdio};
 use std::thread;
 
 // Feeds stdin on this thread while stdout and stderr drain on others, so no pipe fills and deadlocks
+// Returns the drained output with the child's stderr, which some filters report into
 pub(crate) fn run_piped<T: Send>(
     program: &str,
     args: &[String],
     feed: impl FnOnce(&mut dyn Write) -> io::Result<()>,
     drain: impl FnOnce(&mut dyn Read) -> io::Result<T> + Send,
-) -> io::Result<T> {
+) -> io::Result<(T, String)> {
     #[expect(
         clippy::disallowed_methods,
         reason = "This is the subprocess module the ban points to"
@@ -55,5 +56,43 @@ pub(crate) fn run_piped<T: Send>(
         )));
     }
     written?;
-    drained
+    Ok((drained?, errors))
+}
+
+pub(crate) struct Finished {
+    pub(crate) succeeded: bool,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: String,
+}
+
+// For tools that read the base by path; a non-zero exit is the caller's to judge
+pub(crate) fn run(program: &str, args: &[String]) -> io::Result<Finished> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "This is the subprocess module the ban points to"
+    )]
+    let mut command = Command::new(program);
+    let output = command
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| io::Error::new(error.kind(), format!("{program}: {error}")))?;
+    Ok(Finished {
+        succeeded: output.status.success(),
+        stdout: output.stdout,
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
+pub(crate) fn version(program: &str, flag: &str) -> String {
+    let Ok(finished) = run(program, &[flag.to_owned()]) else {
+        return format!("{program} unknown");
+    };
+    let text = String::from_utf8_lossy(&finished.stdout).into_owned() + &finished.stderr;
+    let line = text.lines().next().unwrap_or_default();
+    line.split(" Copyright")
+        .next()
+        .unwrap_or(line)
+        .trim()
+        .to_owned()
 }

@@ -200,7 +200,7 @@ fn resampled_peak(
 ) -> io::Result<f64> {
     let mut args = input_args(input, rate, channels);
     args.extend(["-af", &filters.join(","), "-f", "f64le", "pipe:1"].map(str::to_owned));
-    let peak = run_piped(
+    let (peak, _) = run_piped(
         FFMPEG,
         &args,
         |stdin| feed(source, input, stdin),

@@ -64,26 +64,7 @@ pub(crate) fn run(directory: &str) -> bool {
 fn try_run(directory: &str) -> Result<(), Box<dyn Error>> {
     let directory = fs::canonicalize(directory)?;
     let root = fs::canonicalize(workspace_root())?;
-    status(
-        Command::new("docker")
-            .args(["build", "--quiet", "--build-context"])
-            .arg(format!("etherloom={}", root.join("../etherloom").display()))
-            .args(["-t", IMAGE, "."])
-            .current_dir(&root)
-            .stdout(Stdio::null()),
-    )?;
-    status(
-        Command::new("docker")
-            .args(["run", "--rm", "-v"])
-            .arg(format!("{}:/work", root.display()))
-            .args([
-                "-v",
-                &format!("{REGISTRY_VOLUME}:/usr/local/cargo/registry"),
-            ])
-            .args(["-e", "CARGO_TARGET_DIR=/work/target/toolbox", "-w", "/work"])
-            .args([IMAGE, "cargo", "build", "--release", "--locked", "--quiet"])
-            .args(["--package", "media-ingest"]),
-    )?;
+    build_toolbox(&root)?;
 
     let report = root.join("target/base-compare");
     let work = report.join("work");
@@ -114,8 +95,33 @@ fn try_run(directory: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+// The image and a release build inside it, since the shipped binary runs against the pinned tools
+pub(crate) fn build_toolbox(root: &Path) -> Result<(), Box<dyn Error>> {
+    status(
+        Command::new("docker")
+            .args(["build", "--quiet", "--build-context"])
+            .arg(format!("etherloom={}", root.join("../etherloom").display()))
+            .args(["-t", IMAGE, "."])
+            .current_dir(root)
+            .stdout(Stdio::null()),
+    )?;
+    status(
+        Command::new("docker")
+            .args(["run", "--rm", "-v"])
+            .arg(format!("{}:/work", root.display()))
+            .args([
+                "-v",
+                &format!("{REGISTRY_VOLUME}:/usr/local/cargo/registry"),
+            ])
+            .args(["-e", "CARGO_TARGET_DIR=/work/target/toolbox", "-w", "/work"])
+            .args([IMAGE, "cargo", "build", "--release", "--locked", "--quiet"])
+            .args(["--package", "media-ingest"]),
+    )?;
+    Ok(())
+}
+
 // A directory of loose audio, such as target/fixtures, is one group
-fn groups(directory: &Path) -> Result<Vec<(String, PathBuf)>, Box<dyn Error>> {
+pub(crate) fn groups(directory: &Path) -> Result<Vec<(String, PathBuf)>, Box<dyn Error>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(directory)? {
         let path = entry?.path();

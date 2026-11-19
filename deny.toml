@@ -46,6 +46,7 @@ exact = true
 [bans.build]
 allow-build-scripts = [
     { crate = "assert_cmd" },
+    { crate = "ebur128" },
     { crate = "flacenc" },
     { crate = "generic-array" },
     { crate = "getrandom" },
