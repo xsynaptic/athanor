@@ -5,6 +5,7 @@
 )]
 
 mod base_compare;
+mod bpm_eval;
 mod corpus;
 mod fixtures;
 mod local_fixtures;
@@ -16,7 +17,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "usage: cargo xtask <check|fix|audit|fixtures|local-fixtures|corpus <dir>|base-compare <dir>|measure-compare <dir>|seam <release>>";
+const USAGE: &str = "usage: cargo xtask <check|fix|audit|fixtures|local-fixtures|corpus <dir>|base-compare <dir>|measure-compare <dir>|seam <release>|bpm-eval>";
 
 const CHECK_STEPS: &[&[&str]] = &[
     &["fmt", "--all", "--check"],
@@ -76,6 +77,7 @@ fn main() -> ExitCode {
         Some("base-compare") => base_compare::run(argument.as_deref().unwrap_or_default()),
         Some("measure-compare") => measure_compare::run(argument.as_deref().unwrap_or_default()),
         Some("seam") => seam::run(argument.as_deref().unwrap_or_default()),
+        Some("bpm-eval") => bpm_eval::run(),
         Some(_) | None => {
             eprintln!("{USAGE}");
             false

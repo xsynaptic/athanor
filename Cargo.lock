@@ -1310,6 +1310,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "fixture-gen",
+ "media-ingest",
  "serde_json",
  "symphonia",
 ]

@@ -22,6 +22,10 @@ pub const DEFAULT: Policy = Policy {
         floor_realtime: 10.0,
         ceiling_cpu_seconds: 600.0,
     },
+    analyzers: AnalyzerPolicy {
+        max_seconds: 1800.0,
+        bpm_fold_low: 80.0,
+    },
 };
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -29,6 +33,7 @@ pub struct Policy {
     pub base: BasePolicy,
     pub stream: StreamPolicy,
     pub decode_budget: DecodeBudget,
+    pub analyzers: AnalyzerPolicy,
 }
 
 // ffmpeg's soxr wrapper exposes no phase option, so the resample is always soxr's linear phase
@@ -67,4 +72,11 @@ impl DecodeBudget {
             .min(self.ceiling_cpu_seconds);
         cpu_seconds <= allowed
     }
+}
+
+// BPM folds by octaves into [bpm_fold_low, 2 x bpm_fold_low); the admin's halve and double buttons take what lands outside
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct AnalyzerPolicy {
+    pub max_seconds: f64,
+    pub bpm_fold_low: f64,
 }

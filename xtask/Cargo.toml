@@ -11,5 +11,6 @@ workspace = true
 
 [dependencies]
 fixture-gen = { path = "../fixture-gen" }
+media-ingest = { path = ".." }
 serde_json = "1.0.154"
 symphonia = { version = "0.6.1", default-features = false, features = ["flac"] }

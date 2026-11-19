@@ -67,7 +67,7 @@ fn ingest(path: &Path, out: &Path) -> std::io::Result<(serde_json::Value, bool)>
     let base = media_ingest::base::make(path, &report, &base_path, &policy.base)?;
     let (measurements, stream) = std::thread::scope(|scope| {
         let stream = scope.spawn(|| media_ingest::stream::make(&base_path, out, &policy.stream));
-        let measurements = media_ingest::measure::measure(&base_path, out);
+        let measurements = media_ingest::measure::measure(&base_path, out, &policy.analyzers);
         let stream = stream
             .join()
             .unwrap_or_else(|_| Err(std::io::Error::other("stream thread panicked")));

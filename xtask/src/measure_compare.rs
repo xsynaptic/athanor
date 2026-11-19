@@ -7,6 +7,9 @@ use std::thread;
 
 use serde_json::{Value, json};
 
+use media_ingest::measure::musical;
+use media_ingest::policy;
+
 use crate::base_compare::{build_toolbox, groups};
 use crate::corpus::{IMAGE, extension, members, unpack};
 use crate::workspace_root;
@@ -27,7 +30,12 @@ audiowaveform -i "$base" -o "$job/etherloom.dat" --output-format dat -z 256 -b 8
 t2=$(now)
 fpcalc -raw -signed -json -length 0 "$base" >"$job/etherloom-fingerprint.json" 2>"$job/etherloom-fingerprint.err"
 t3=$(now)
-awk -v a="$t0" -v b="$t1" -v c="$t2" -v d="$t3" 'BEGIN { print "seconds.loudness=" b - a; print "seconds.peaks=" c - b; print "seconds.fingerprint=" d - c }'
+ffmpeg -nostdin -v error -y -i "$base" -map_metadata -1 -ac 1 -ar 44100 -c:a pcm_s16le -f wav "$job/detect.wav"
+keydetect "$job/detect.wav" | sed -n 's/.*"tonic":"\([^"]*\)","mode":"\([^"]*\)".*/key.tonic=\1\nkey.mode=\2/p'
+soundstretch "$job/detect.wav" -bpm 2>&1 | sed -n 's/.*Detected BPM rate */soundstretch_bpm=/p'
+rm -f "$job/detect.wav"
+t4=$(now)
+awk -v a="$t0" -v b="$t1" -v c="$t2" -v d="$t3" -v e="$t4" 'BEGIN { print "seconds.loudness=" b - a; print "seconds.peaks=" c - b; print "seconds.fingerprint=" d - c; print "seconds.musical=" e - d }'
 ffmpeg -nostdin -nostats -i "$base" -af "aformat=sample_fmts=dbl,aresample=705600:resampler=soxr:precision=28:cutoff=0.995,aformat=sample_fmts=dbl,astats=measure_perchannel=none:measure_overall=Peak_level" -f null - 2>&1 \
   | sed -n 's/.*Peak level dB: */truth_true_peak_dbtp=/p' | tail -n 1
 "#;
@@ -182,9 +190,10 @@ fn try_compare_member(
             continue;
         };
         let key = key.trim_start_matches("lavfi.r128.");
-        if let Ok(number) = value.trim().parse::<f64>() {
-            theirs.insert(key.to_owned(), json!(number));
-        }
+        match value.trim().parse::<f64>() {
+            Ok(number) => theirs.insert(key.to_owned(), json!(number)),
+            Err(_) => theirs.insert(key.to_owned(), json!(value.trim())),
+        };
     }
 
     let channels = manifest
@@ -240,9 +249,24 @@ fn try_compare_member(
             .zip(theirs)
             .map(|(ours, theirs)| ours - theirs)
     };
+    let key_identical = measurements.pointer("/key/tonic") == theirs.get("key.tonic")
+        && measurements.pointer("/key/mode") == theirs.get("key.mode");
+    // Ours is Queen Mary's, folded; soundstretch's folded alike shows where the new detector moved the reading
+    let bpm_difference = measurements
+        .pointer("/bpm/bpm")
+        .and_then(Value::as_f64)
+        .zip(theirs.get("soundstretch_bpm").and_then(Value::as_f64))
+        .map(|(ours, soundstretch)| {
+            ours - musical::fold(soundstretch, policy::DEFAULT.analyzers.bpm_fold_low)
+        });
     fs::remove_dir_all(&host_job)?;
     Ok(json!({
         "ours_exit": ours_exit.trim(),
+        "key": measurements["key"],
+        "key_identical": key_identical,
+        "bpm": measurements["bpm"],
+        "soundstretch_bpm": theirs.get("soundstretch_bpm"),
+        "bpm_difference": bpm_difference,
         "loudness": {
             "ours": loudness,
             "ffmpeg": theirs,
@@ -266,6 +290,7 @@ fn try_compare_member(
             "loudness": theirs.get("seconds.loudness"),
             "peaks": theirs.get("seconds.peaks"),
             "fingerprint": theirs.get("seconds.fingerprint"),
+            "musical": theirs.get("seconds.musical"),
             "bands": node.get("seconds"),
         },
     }))
@@ -297,6 +322,7 @@ fn remove_container() {
 fn summarize(rows: &[Value]) {
     let mut compared = 0;
     let mut failures = Vec::new();
+    let mut bpm_moved = Vec::new();
     let mut worst = [0.0_f64; 4];
     let mut ours_seconds = 0.0;
     let mut etherloom_seconds = 0.0;
@@ -324,17 +350,27 @@ fn summarize(rows: &[Value]) {
                 failures.push(format!("{label}: {key} {delta:+.3}"));
             }
         }
+        if result["bpm_difference"]
+            .as_f64()
+            .is_none_or(|difference| difference.abs() > 1.0)
+        {
+            bpm_moved.push(format!(
+                "{label}: ours {} soundstretch {}",
+                result["bpm"]["bpm"], result["soundstretch_bpm"]
+            ));
+        }
         for key in [
             "peaks_identical",
             "bands_identical",
             "fingerprint_identical",
+            "key_identical",
         ] {
             if result[key] != true {
                 failures.push(format!("{label}: {key} false"));
             }
         }
         ours_seconds += result["ours_seconds"]["total"].as_f64().unwrap_or(0.0);
-        etherloom_seconds += ["loudness", "peaks", "fingerprint", "bands"]
+        etherloom_seconds += ["loudness", "peaks", "fingerprint", "musical", "bands"]
             .iter()
             .filter_map(|key| result["etherloom_seconds"][key].as_f64())
             .sum::<f64>();
@@ -353,6 +389,13 @@ fn summarize(rows: &[Value]) {
         rows.len(),
         failures.len()
     );
+    eprintln!(
+        "  BPM more than 1 off soundstretch's, both folded: {} of {compared}",
+        bpm_moved.len()
+    );
+    for moved in &bpm_moved {
+        eprintln!("    {moved}");
+    }
     for (key, value) in keys.iter().zip(worst) {
         eprintln!("  worst {key}: {value:.3}");
     }

@@ -73,6 +73,24 @@ RUN g++ -std=c++11 -O2 \
      -DKEYDETECT_VERSION="\"libkeyfinder ${LIBKEYFINDER_VERSION}\"" \
      /build/keydetect.cpp -o /usr/local/bin/keydetect -lkeyfinder -lfftw3
 
+# BPM: Queen Mary's tempo tracker (GPLv2, a separate executable), at the commit qm-vamp-plugins 1.8.0 pins
+FROM debian:trixie-20261005-slim AS qmbuild
+ARG QM_DSP_COMMIT=4d2a4a4e0c2dd0ddf07bf9d2a224ded912712714
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends build-essential ca-certificates git \
+  && rm -rf /var/lib/apt/lists/*
+RUN git clone https://github.com/c4dm/qm-dsp.git /tmp/qm-dsp \
+  && git -C /tmp/qm-dsp checkout "${QM_DSP_COMMIT}"
+COPY native/qm-beats.cpp /build/qm-beats.cpp
+RUN cd /tmp/qm-dsp \
+  && gcc -O2 -c -Iext/kissfft -Iext/kissfft/tools -Dkiss_fft_scalar=double \
+     ext/kissfft/kiss_fft.c ext/kissfft/tools/kiss_fftr.c \
+  && g++ -std=c++11 -O2 -I. -Iext/kissfft -Iext/kissfft/tools -Dkiss_fft_scalar=double \
+     -DQM_BEATS_VERSION="\"qm-dsp ${QM_DSP_COMMIT} TempoTrackV2\"" \
+     /build/qm-beats.cpp dsp/onsets/DetectionFunction.cpp dsp/phasevocoder/PhaseVocoder.cpp \
+     dsp/transforms/FFT.cpp dsp/tempotracking/TempoTrackV2.cpp maths/MathUtilities.cpp \
+     kiss_fft.o kiss_fftr.o -o /usr/local/bin/qm-beats
+
 FROM debian:trixie-slim AS toolbox
 COPY --from=tools /out/bin/ /usr/local/bin/
 RUN --mount=from=tools,source=/out/audiowaveform.deb,target=/tmp/audiowaveform.deb \
@@ -82,6 +100,7 @@ RUN --mount=from=tools,source=/out/audiowaveform.deb,target=/tmp/audiowaveform.d
 
 ARG SOUNDSTRETCH_VERSION=2.4.0+ds-1
 COPY --from=keybuild /usr/local/bin/keydetect /usr/local/bin/keydetect
+COPY --from=qmbuild /usr/local/bin/qm-beats /usr/local/bin/qm-beats
 COPY --from=keybuild /usr/local/lib/libkeyfinder.so* /usr/local/lib/
 RUN apt-get update \
   && apt-get install -y --no-install-recommends soundstretch=${SOUNDSTRETCH_VERSION} libfftw3-double3 \

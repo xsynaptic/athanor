@@ -1,5 +1,6 @@
 pub mod bands;
 pub mod loudness;
+pub mod musical;
 pub mod peaks;
 
 use std::collections::BTreeMap;
@@ -12,10 +13,12 @@ use std::time::Instant;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::policy::AnalyzerPolicy;
 use crate::probe::{self, Notice, Report};
 use crate::subprocess::{self, run, run_piped};
 
 use loudness::{Loudness, Meter, Reading};
+use musical::{Bpm, Key};
 
 const FFMPEG: &str = "ffmpeg";
 const AUDIOWAVEFORM: &str = "audiowaveform";
@@ -53,6 +56,8 @@ pub struct Measurements {
     pub peaks: Peaks,
     pub bands: Bands,
     pub fingerprint: Fingerprint,
+    pub bpm: Bpm,
+    pub key: Key,
     pub warnings: Vec<Notice>,
     pub seconds: Timings,
 }
@@ -146,6 +151,7 @@ pub struct Timings {
     pub decode_loudness_bands: f64,
     pub peaks: f64,
     pub fingerprint: f64,
+    pub bpm_key: f64,
     pub total: f64,
 }
 
@@ -190,7 +196,7 @@ pub(crate) fn file_sha256(path: &Path) -> io::Result<String> {
     clippy::too_many_lines,
     reason = "Prototype; step 4 narrows the public surface and splits the stages"
 )]
-pub fn measure(base: &Path, out: &Path) -> io::Result<Measurements> {
+pub fn measure(base: &Path, out: &Path, analyzers: &AnalyzerPolicy) -> io::Result<Measurements> {
     let started = Instant::now();
     let input_sha256 = file_sha256(base)?;
     let base_arg = base.to_string_lossy().into_owned();
@@ -199,7 +205,12 @@ pub fn measure(base: &Path, out: &Path) -> io::Result<Measurements> {
     let bands_path = out.join("bands.bin");
     let fingerprint_path = out.join("fingerprint.json");
 
-    let (decoded, peaks, fingerprint) = thread::scope(|scope| {
+    let (decoded, peaks, fingerprint, musical) = thread::scope(|scope| {
+        let musical = scope.spawn(|| {
+            let started = Instant::now();
+            let readings = musical::analyze(base, out, analyzers)?;
+            Ok::<_, io::Error>((readings, started.elapsed().as_secs_f64()))
+        });
         let peaks = scope.spawn(|| {
             let started = Instant::now();
             let finished = run(AUDIOWAVEFORM, &peaks::args(&base_arg, &dat_arg))?;
@@ -227,11 +238,15 @@ pub fn measure(base: &Path, out: &Path) -> io::Result<Measurements> {
             fingerprint
                 .join()
                 .unwrap_or_else(|_| Err(io::Error::other("fingerprint thread panicked"))),
+            musical
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("bpm and key thread panicked"))),
         )
     });
     let (meter, clipping, levels, rate, true_peak, decode_seconds) = decoded?;
     let (amplitudes, peaks_seconds) = peaks?;
     let (fingerprint_run, fingerprint_seconds) = fingerprint?;
+    let ((bpm, key), bpm_key_seconds) = musical?;
 
     commit(&bands_path, &bands::file(&levels, rate))?;
     let fingerprint = if fingerprint_run.succeeded {
@@ -299,11 +314,14 @@ pub fn measure(base: &Path, out: &Path) -> io::Result<Measurements> {
             frames: levels.len() / bands::BAND_COUNT,
         },
         fingerprint,
+        bpm,
+        key,
         warnings,
         seconds: Timings {
             decode_loudness_bands: decode_seconds,
             peaks: peaks_seconds,
             fingerprint: fingerprint_seconds,
+            bpm_key: bpm_key_seconds,
             total: started.elapsed().as_secs_f64(),
         },
     })

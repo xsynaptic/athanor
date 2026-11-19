@@ -1,0 +1,404 @@
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::path::Path;
+use std::thread;
+
+use serde::Serialize;
+
+use crate::policy::AnalyzerPolicy;
+use crate::probe::{self, Report};
+use crate::subprocess::{self, run};
+
+const QM_BEATS: &str = "qm-beats";
+const KEYDETECT: &str = "keydetect";
+const WAV_HEADER_BYTES: u32 = 44;
+const WINDOW_BEATS: usize = 16;
+// A window this far off the median is a missed or doubled beat, not drift
+const INLIER_RATIO: f64 = 0.04;
+const MIN_INLIER_WINDOWS: usize = 8;
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Bpm {
+    Value {
+        analyzer: String,
+        bpm: f64,
+        detected_bpm: f64,
+        fold_range_bpm: [f64; 2],
+        beats: usize,
+        stability: Stability,
+    },
+    Absent {
+        analyzer: String,
+        absent: &'static str,
+    },
+}
+
+// Spread is the interquartile range of 16-beat window tempos; drift is a line fitted through the inlier windows, end minus start
+#[derive(Serialize, Clone, Copy, Debug)]
+pub struct Stability {
+    pub window_spread_bpm: f64,
+    pub drift_bpm: f64,
+    pub inlier_share: f64,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Key {
+    Value {
+        analyzer: String,
+        tonic: String,
+        mode: String,
+    },
+    Absent {
+        analyzer: String,
+        absent: &'static str,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Tempo {
+    pub bpm: f64,
+    pub stability: Stability,
+}
+
+// Both analyzers read one mono (L+R)/2 16-bit WAV of the base, deleted once they finish
+#[expect(
+    clippy::missing_errors_doc,
+    reason = "Prototype; step 4 narrows the public surface"
+)]
+pub fn analyze(base: &Path, out: &Path, policy: &AnalyzerPolicy) -> io::Result<(Bpm, Key)> {
+    let bpm_analyzer = subprocess::version(QM_BEATS, "--version");
+    let key_analyzer = subprocess::version(KEYDETECT, "--version");
+    let wav = out.join("analysis.wav");
+    let written = write_mono_wav(base, &wav, policy.max_seconds);
+    let Some(()) = written? else {
+        return Ok((
+            Bpm::Absent {
+                analyzer: bpm_analyzer,
+                absent: "longer than the analyzer cap",
+            },
+            Key::Absent {
+                analyzer: key_analyzer,
+                absent: "longer than the analyzer cap",
+            },
+        ));
+    };
+    let wav_arg = wav.to_string_lossy().into_owned();
+    let (beats, key) = thread::scope(|scope| {
+        let key = scope.spawn(|| run(KEYDETECT, std::slice::from_ref(&wav_arg)));
+        let beats = run(QM_BEATS, std::slice::from_ref(&wav_arg));
+        (
+            beats,
+            key.join()
+                .unwrap_or_else(|_| Err(io::Error::other("keydetect thread panicked"))),
+        )
+    });
+    fs::remove_file(&wav)?;
+    Ok((
+        bpm(beats, bpm_analyzer, policy.bpm_fold_low)?,
+        key_reading(key, key_analyzer)?,
+    ))
+}
+
+fn bpm(
+    finished: io::Result<subprocess::Finished>,
+    analyzer: String,
+    fold_low: f64,
+) -> io::Result<Bpm> {
+    let finished = match finished {
+        Ok(finished) => finished,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Bpm::Absent {
+                analyzer,
+                absent: "qm-beats is not installed",
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    if !finished.succeeded {
+        return Err(io::Error::other(format!(
+            "{QM_BEATS}: {}",
+            finished.stderr.trim()
+        )));
+    }
+    let beats: Vec<f64> = String::from_utf8_lossy(&finished.stdout)
+        .lines()
+        .filter_map(|line| line.trim().parse().ok())
+        .collect();
+    let Some(tempo) = tempo(&beats) else {
+        return Ok(Bpm::Absent {
+            analyzer,
+            absent: "too few steady beats for a tempo",
+        });
+    };
+    Ok(Bpm::Value {
+        analyzer,
+        bpm: thousandths(fold(tempo.bpm, fold_low)),
+        detected_bpm: thousandths(tempo.bpm),
+        fold_range_bpm: [fold_low, fold_low * 2.0],
+        beats: beats.len(),
+        stability: Stability {
+            window_spread_bpm: thousandths(tempo.stability.window_spread_bpm),
+            drift_bpm: thousandths(tempo.stability.drift_bpm),
+            inlier_share: thousandths(tempo.stability.inlier_share),
+        },
+    })
+}
+
+fn key_reading(finished: io::Result<subprocess::Finished>, analyzer: String) -> io::Result<Key> {
+    let finished = match finished {
+        Ok(finished) => finished,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Key::Absent {
+                analyzer,
+                absent: "keydetect is not installed",
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    if !finished.succeeded {
+        return Err(io::Error::other(format!(
+            "{KEYDETECT}: {}",
+            finished.stderr.trim()
+        )));
+    }
+    let stdout = String::from_utf8_lossy(&finished.stdout);
+    if stdout.trim().is_empty() {
+        return Ok(Key::Absent {
+            analyzer,
+            absent: "silence",
+        });
+    }
+    let parsed: serde_json::Value =
+        serde_json::from_str(stdout.trim()).map_err(io::Error::other)?;
+    let field = |name: &str| {
+        parsed
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| io::Error::other(format!("{KEYDETECT}: no {name} in {stdout}")))
+    };
+    Ok(Key::Value {
+        analyzer,
+        tonic: field("tonic")?,
+        mode: field("mode")?,
+    })
+}
+
+// None when the base runs past the cap, found while writing, so an 8 h base never lands on disk whole
+fn write_mono_wav(base: &Path, path: &Path, max_seconds: f64) -> io::Result<Option<()>> {
+    let Some(mut source) = probe::open(base, &mut Report::default())? else {
+        return Err(io::Error::other("base does not open"));
+    };
+    let (Some(rate), Some(channels)) = (
+        source.params.sample_rate,
+        source
+            .params
+            .channels
+            .as_ref()
+            .map(symphonia::core::audio::Channels::count),
+    ) else {
+        return Err(io::Error::other("base has no rate or channels"));
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "The cap is a policy value of hours at most"
+    )]
+    let max_frames = (max_seconds * f64::from(rate)) as u64;
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)?;
+    let mut writer = BufWriter::with_capacity(1 << 20, file);
+    writer.write_all(&wav_header(rate, 0))?;
+    let mut frames = 0_u64;
+    let mut wide: Vec<i32> = Vec::new();
+    while let Some(buffer) = source.next_buffer().map_err(io::Error::other)? {
+        buffer.copy_to_vec_interleaved(&mut wide);
+        for frame in wide.chunks_exact(channels) {
+            let sum: i32 = frame.iter().map(|sample| sample >> 16).sum();
+            let channel_count = i32::try_from(channels).unwrap_or(1);
+            let mono = i16::try_from(sum / channel_count).unwrap_or_default();
+            writer.write_all(&mono.to_le_bytes())?;
+        }
+        frames += (wide.len() / channels) as u64;
+        if frames > max_frames {
+            drop(writer);
+            fs::remove_file(path)?;
+            return Ok(None);
+        }
+    }
+    let data_bytes = u32::try_from(frames * 2).map_err(io::Error::other)?;
+    let mut file = writer
+        .into_inner()
+        .map_err(io::IntoInnerError::into_error)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&wav_header(rate, data_bytes))?;
+    file.sync_all()?;
+    Ok(Some(()))
+}
+
+fn wav_header(rate: u32, data_bytes: u32) -> Vec<u8> {
+    let mut header = Vec::with_capacity(44);
+    header.extend(b"RIFF");
+    header.extend((WAV_HEADER_BYTES - 8 + data_bytes).to_le_bytes());
+    header.extend(b"WAVEfmt ");
+    header.extend(16_u32.to_le_bytes());
+    header.extend(1_u16.to_le_bytes());
+    header.extend(1_u16.to_le_bytes());
+    header.extend(rate.to_le_bytes());
+    header.extend((rate * 2).to_le_bytes());
+    header.extend(2_u16.to_le_bytes());
+    header.extend(16_u16.to_le_bytes());
+    header.extend(b"data");
+    header.extend(data_bytes.to_le_bytes());
+    header
+}
+
+fn thousandths(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+#[must_use]
+pub fn fold(bpm: f64, low: f64) -> f64 {
+    if !(bpm > 0.0 && low > 0.0) {
+        return bpm;
+    }
+    let mut folded = bpm;
+    while folded < low {
+        folded *= 2.0;
+    }
+    while folded >= low * 2.0 {
+        folded /= 2.0;
+    }
+    folded
+}
+
+// The mean of the inlier windows, since one window's tempo is quantized by the tracker's 11.6 ms grid
+#[must_use]
+pub fn tempo(beats: &[f64]) -> Option<Tempo> {
+    let windows = window_tempos(beats);
+    let center = median(windows.iter().map(|(_, bpm)| *bpm).collect())?;
+    let inliers: Vec<(f64, f64)> = windows
+        .iter()
+        .copied()
+        .filter(|(_, bpm)| (bpm - center).abs() <= center * INLIER_RATIO)
+        .collect();
+    if inliers.len() < MIN_INLIER_WINDOWS {
+        return None;
+    }
+    let count = usize_to_float(inliers.len());
+    let mean_time = inliers.iter().map(|(time, _)| time).sum::<f64>() / count;
+    let mean_bpm = inliers.iter().map(|(_, bpm)| bpm).sum::<f64>() / count;
+    let covariance: f64 = inliers
+        .iter()
+        .map(|(time, bpm)| (time - mean_time) * (bpm - mean_bpm))
+        .sum();
+    let variance: f64 = inliers
+        .iter()
+        .map(|(time, _)| (time - mean_time).powi(2))
+        .sum();
+    let span = inliers.last()?.0 - inliers.first()?.0;
+    let mut sorted: Vec<f64> = inliers.iter().map(|(_, bpm)| *bpm).collect();
+    sorted.sort_by(f64::total_cmp);
+    let drift = if variance > 0.0 {
+        covariance / variance * span
+    } else {
+        0.0
+    };
+    Some(Tempo {
+        bpm: mean_bpm,
+        stability: Stability {
+            window_spread_bpm: quantile(&sorted, 0.75)? - quantile(&sorted, 0.25)?,
+            drift_bpm: drift,
+            inlier_share: count / usize_to_float(windows.len()),
+        },
+    })
+}
+
+fn window_tempos(beats: &[f64]) -> Vec<(f64, f64)> {
+    let window_beats = usize_to_float(WINDOW_BEATS);
+    beats
+        .windows(WINDOW_BEATS + 1)
+        .filter_map(|window| {
+            let first = window.first()?;
+            let last = window.last()?;
+            let span = last - first;
+            (span > 0.0).then(|| (f64::midpoint(*first, *last), 60.0 * window_beats / span))
+        })
+        .collect()
+}
+
+fn median(mut values: Vec<f64>) -> Option<f64> {
+    values.sort_by(f64::total_cmp);
+    let middle = values.len() / 2;
+    if values.is_empty() {
+        return None;
+    }
+    if values.len() % 2 == 1 {
+        return values.get(middle).copied();
+    }
+    Some(f64::midpoint(
+        *values.get(middle - 1)?,
+        *values.get(middle)?,
+    ))
+}
+
+fn quantile(sorted: &[f64], fraction: f64) -> Option<f64> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "The index is within the slice, which a fraction of 0 to 1 keeps"
+    )]
+    let index = (usize_to_float(sorted.len().saturating_sub(1)) * fraction).round() as usize;
+    sorted.get(index).copied()
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "Beat and window counts stay far below 2^52"
+)]
+fn usize_to_float(value: usize) -> f64 {
+    value as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fold_moves_by_octaves_into_the_range() {
+        assert!((fold(72.6, 80.0) - 145.2).abs() < 1e-9);
+        assert!((fold(304.0, 80.0) - 152.0).abs() < 1e-9);
+        assert!((fold(160.0, 80.0) - 80.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_missed_beat_does_not_move_the_tempo() {
+        let period = 60.0 / 140.0;
+        let mut beats: Vec<f64> = (0..200).map(|index| f64::from(index) * period).collect();
+        beats.remove(100);
+        let tempo = tempo(&beats).unwrap();
+        assert!((tempo.bpm - 140.0).abs() < 0.001, "{}", tempo.bpm);
+        assert!(tempo.stability.drift_bpm.abs() < 0.01);
+    }
+
+    #[test]
+    fn a_steady_rise_reads_as_drift() {
+        let mut beats = Vec::new();
+        let mut time = 0.0;
+        for index in 0..400 {
+            beats.push(time);
+            time += 60.0 / (140.0 + 1.5 * f64::from(index) / 400.0);
+        }
+        let tempo = tempo(&beats).unwrap();
+        assert!(
+            (tempo.stability.drift_bpm - 1.5).abs() < 0.1,
+            "{}",
+            tempo.stability.drift_bpm
+        );
+    }
+}
