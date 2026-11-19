@@ -59,6 +59,52 @@ pub(crate) fn run_piped<T: Send>(
     Ok((drained?, errors))
 }
 
+// Reads stdout on the calling thread, so the reader may feed another child's stdin
+pub(crate) fn run_reading<T>(
+    program: &str,
+    args: &[String],
+    read: impl FnOnce(&mut dyn Read) -> io::Result<T>,
+) -> io::Result<(T, String)> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "This is the subprocess module the ban points to"
+    )]
+    let mut command = Command::new(program);
+    let mut child = command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| io::Error::new(error.kind(), format!("{program}: {error}")))?;
+    let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err(io::Error::other("child pipes missing"));
+    };
+    let (read, errors) = thread::scope(|scope| {
+        let errors = scope.spawn(move || {
+            let mut text = String::new();
+            stderr.read_to_string(&mut text).map(|_| text)
+        });
+        let read = read(&mut stdout);
+        drop(stdout);
+        (
+            read,
+            errors
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("stderr reader panicked"))),
+        )
+    });
+    let status = child.wait()?;
+    let errors = errors.unwrap_or_default();
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "{program} exited with {status}: {}",
+            errors.trim()
+        )));
+    }
+    Ok((read?, errors))
+}
+
 pub(crate) struct Finished {
     pub(crate) succeeded: bool,
     pub(crate) stdout: Vec<u8>,

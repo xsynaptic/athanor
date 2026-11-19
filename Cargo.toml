@@ -60,6 +60,10 @@ opt-level = 3
 [profile.dev.package.fixture-gen]
 opt-level = 3
 
+# The seam test interpolates millions of frames per seam
+[profile.dev.package.xtask]
+opt-level = 3
+
 # Index math on untrusted input panics (exit 101, an internal bug) rather than wrapping into a wrong manifest
 [profile.release]
 debug = "line-tables-only"

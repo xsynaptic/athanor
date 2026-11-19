@@ -25,9 +25,25 @@ const NEAR_SILENT_DBFS: f64 = -60.0;
 const CLIP_RUN: u32 = 3;
 // Audibility follows density; an estimate until a listening test on the seed set's borderline tracks
 const CLIP_RUNS_PER_MINUTE: f64 = 10.0;
-// 4x can miss a peak near Nyquist by 0.1 dB; 8x in float read within 0.004 dB of 32x in double on the local excerpts
-const TRUE_PEAK_CHAIN: &str = "aformat=sample_fmts=flt,aresample=352800:resampler=soxr:precision=20:cutoff=0.995,aformat=sample_fmts=flt,astats=measure_perchannel=none:measure_overall=Peak_level";
 const LONGEST_COUNTED_RUN: u32 = 64;
+
+// 4x can miss a peak near Nyquist by 0.1 dB; 8x in float read within 0.004 dB of 32x in double on the local excerpts
+pub(crate) fn true_peak_chain(rate: u32) -> String {
+    format!(
+        "aformat=sample_fmts=flt,aresample={}:resampler=soxr:precision=20:cutoff=0.995,aformat=sample_fmts=flt,astats=measure_perchannel=none:measure_overall=Peak_level",
+        u64::from(rate) * 8
+    )
+}
+
+// astats logs its summary at info level; silence reads `-inf`, which does not parse
+pub(crate) fn true_peak_reading(log: &str) -> Reading {
+    log.lines()
+        .filter_map(|line| line.split("Peak level dB:").nth(1))
+        .next_back()
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+        .map_or(Reading::Absent("digital silence"), Reading::Value)
+}
 
 #[derive(Serialize)]
 pub struct Measurements {
@@ -150,7 +166,7 @@ fn commit(path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::rename(&partial, path)
 }
 
-fn file_sha256(path: &Path) -> io::Result<String> {
+pub(crate) fn file_sha256(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut chunk = vec![0_u8; 1 << 20];
@@ -334,8 +350,9 @@ fn decode_pass(base: &Path) -> io::Result<Decoded> {
         "pipe:0",
         "-filter_complex",
         &format!(
-            "[0:a]asplit=2[to_bands][to_peak];{};[to_peak]{TRUE_PEAK_CHAIN},anullsink",
-            bands::filter("to_bands", channels)
+            "[0:a]asplit=2[to_bands][to_peak];{};[to_peak]{},anullsink",
+            bands::filter("to_bands", channels),
+            true_peak_chain(rate)
         ),
         "-map",
         "[bands]",
@@ -371,14 +388,7 @@ fn decode_pass(base: &Path) -> io::Result<Decoded> {
         bands::reduce,
     )?;
     clipping.finish(frames, rate);
-    // astats logs its summary at info level; silence reads `-inf`, which does not parse
-    let true_peak = log
-        .lines()
-        .filter_map(|line| line.split("Peak level dB:").nth(1))
-        .next_back()
-        .and_then(|value| value.trim().parse::<f64>().ok())
-        .filter(|value| value.is_finite())
-        .map_or(Reading::Absent("digital silence"), Reading::Value);
+    let true_peak = true_peak_reading(&log);
     Ok((
         meter,
         clipping,

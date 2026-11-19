@@ -9,6 +9,14 @@ pub const DEFAULT: Policy = Policy {
         flac_compression_level: 5,
         headroom_db: 0.1,
     },
+    stream: StreamPolicy {
+        sample_rate: 48_000,
+        soxr_precision: 28,
+        soxr_cutoff: 0.95,
+        bitrate_kbps: 160,
+        frame_ms: 20,
+        compression_level: 10,
+    },
     decode_budget: DecodeBudget {
         grace_cpu_seconds: 30.0,
         floor_realtime: 10.0,
@@ -19,6 +27,7 @@ pub const DEFAULT: Policy = Policy {
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Policy {
     pub base: BasePolicy,
+    pub stream: StreamPolicy,
     pub decode_budget: DecodeBudget,
 }
 
@@ -30,6 +39,17 @@ pub struct BasePolicy {
     pub soxr_cutoff: f64,
     pub flac_compression_level: u32,
     pub headroom_db: f64,
+}
+
+// Written out so an ffmpeg upgrade that moves a default cannot move the stream
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct StreamPolicy {
+    pub sample_rate: u32,
+    pub soxr_precision: u32,
+    pub soxr_cutoff: f64,
+    pub bitrate_kbps: u32,
+    pub frame_ms: u32,
+    pub compression_level: u32,
 }
 
 // Thread CPU time, so a congested box cannot trip it; wall-clock limits belong to the caller's job timeout

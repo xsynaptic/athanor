@@ -65,9 +65,16 @@ fn ingest(path: &Path, out: &Path) -> std::io::Result<(serde_json::Value, bool)>
     std::fs::create_dir_all(out)?;
     let base_path = out.join("base.flac");
     let base = media_ingest::base::make(path, &report, &base_path, &policy.base)?;
-    let measurements = media_ingest::measure::measure(&base_path, out)?;
+    let (measurements, stream) = std::thread::scope(|scope| {
+        let stream = scope.spawn(|| media_ingest::stream::make(&base_path, out, &policy.stream));
+        let measurements = media_ingest::measure::measure(&base_path, out);
+        let stream = stream
+            .join()
+            .unwrap_or_else(|_| Err(std::io::Error::other("stream thread panicked")));
+        (measurements, stream)
+    });
     Ok((
-        json!({ "probe": report, "base": base, "measurements": measurements }),
+        json!({ "probe": report, "base": base, "measurements": measurements?, "stream": stream? }),
         true,
     ))
 }
