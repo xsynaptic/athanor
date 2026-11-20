@@ -17,7 +17,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "usage: cargo xtask <check|fix|audit|fixtures|local-fixtures|corpus <dir>|base-compare <dir>|measure-compare <dir>|seam <release>|bpm-eval>";
+const USAGE: &str = "usage: cargo xtask <check|fix|audit|fixtures|local-fixtures|corpus <dir>|corpus-plan <dir>|base-compare <dir>|measure-compare <dir>|seam <release>|bpm-eval>";
 
 const CHECK_STEPS: &[&[&str]] = &[
     &["fmt", "--all", "--check"],
@@ -60,7 +60,7 @@ fn main() -> ExitCode {
         || (argument.is_some()
             != matches!(
                 task.as_deref(),
-                Some("corpus" | "base-compare" | "measure-compare" | "seam")
+                Some("corpus" | "corpus-plan" | "base-compare" | "measure-compare" | "seam")
             ))
     {
         eprintln!("{USAGE}");
@@ -74,6 +74,7 @@ fn main() -> ExitCode {
         Some("fixtures") => fixtures::write(),
         Some("local-fixtures") => local_fixtures::cut(),
         Some("corpus") => corpus::run(argument.as_deref().unwrap_or_default()),
+        Some("corpus-plan") => corpus::plan(argument.as_deref().unwrap_or_default()),
         Some("base-compare") => base_compare::run(argument.as_deref().unwrap_or_default()),
         Some("measure-compare") => measure_compare::run(argument.as_deref().unwrap_or_default()),
         Some("seam") => seam::run(argument.as_deref().unwrap_or_default()),
