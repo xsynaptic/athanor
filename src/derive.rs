@@ -56,7 +56,7 @@ pub struct Tags {
     pub comment: Option<String>,
 }
 
-// What etherloom stored from the track's measurements, or `album`'s output; `None` for silence
+// `None` for silence, whose loudness is −inf
 #[derive(Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields)]
 pub struct Loudness {
@@ -64,7 +64,7 @@ pub struct Loudness {
     pub true_peak_dbtp: Option<f64>,
 }
 
-// etherloom prepared the JPEG, so it passes the size the FLAC picture block records and no image parser runs here
+// etherloom passes the pixel size the FLAC picture block records, so no image parser runs here
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cover {
@@ -164,7 +164,6 @@ struct CoverImage {
     information: PictureInformation,
 }
 
-// Checked by sniff and size only; the bytes go in undecoded
 fn read_cover(cover: &Cover, policy: &DerivePolicy) -> io::Result<CoverImage> {
     let bytes = fs::metadata(&cover.path)?.len();
     if bytes > policy.cover_max_bytes {
@@ -233,7 +232,7 @@ fn replaygain_fields(replaygain: &ReplayGain) -> Vec<(&'static str, String)> {
     fields
 }
 
-// The keys Picard and foobar2000 read; Vorbis has no standard URL field, so `URL` follows foobar2000
+// Vorbis has no standard URL field; `URL` follows foobar2000
 fn vorbis_comments(
     tags: &Tags,
     replaygain: &ReplayGain,
@@ -342,8 +341,7 @@ fn id3v2(tags: &Tags, replaygain: &ReplayGain, cover: Option<&CoverImage>) -> io
     Ok(tag)
 }
 
-// One decode of the base feeds both encoders; ffmpeg writes no tags, so lofty's are the only ones
-// Returns the frames fed, the count the MP3's gapless header must describe
+// ffmpeg writes no tags, so lofty's are the only ones
 fn encode(base: &Path, aiff: &Path, mp3: &Path, policy: &DerivePolicy) -> io::Result<u64> {
     let Some(mut source) = probe::open(base, &mut Report::default())? else {
         return Err(io::Error::other("base does not open"));
@@ -412,6 +410,7 @@ fn encode(base: &Path, aiff: &Path, mp3: &Path, policy: &DerivePolicy) -> io::Re
             let mut samples: Vec<i16> = Vec::new();
             let mut bytes: Vec<u8> = Vec::new();
             while let Some(buffer) = source.next_buffer().map_err(io::Error::other)? {
+                crate::cancel::check()?;
                 frames += u64::try_from(buffer.frames()).unwrap_or(u64::MAX);
                 buffer.copy_to_vec_interleaved(&mut samples);
                 bytes.clear();

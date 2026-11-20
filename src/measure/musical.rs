@@ -34,7 +34,6 @@ pub enum Bpm {
     },
 }
 
-// Spread is the interquartile range of 16-beat window tempos; drift is a line fitted through the inlier windows, end minus start
 #[derive(Serialize, Clone, Copy, Debug)]
 pub struct Stability {
     pub window_spread_bpm: f64,
@@ -62,7 +61,6 @@ pub struct Tempo {
     pub stability: Stability,
 }
 
-// Both analyzers read one mono (L+R)/2 16-bit WAV of the base, deleted once they finish
 #[expect(
     clippy::missing_errors_doc,
     reason = "Prototype; step 4 narrows the public surface"
@@ -186,7 +184,7 @@ fn key_reading(finished: io::Result<subprocess::Finished>, analyzer: String) -> 
     })
 }
 
-// None when the base runs past the cap, found while writing, so an 8 h base never lands on disk whole
+// Gives up while writing once past the cap, so an 8 h base never lands on disk whole
 fn write_mono_wav(base: &Path, path: &Path, max_seconds: f64) -> io::Result<Option<()>> {
     let Some(mut source) = probe::open(base, &mut Report::default())? else {
         return Err(io::Error::other("base does not open"));
@@ -217,6 +215,7 @@ fn write_mono_wav(base: &Path, path: &Path, max_seconds: f64) -> io::Result<Opti
     let mut frames = 0_u64;
     let mut wide: Vec<i32> = Vec::new();
     while let Some(buffer) = source.next_buffer().map_err(io::Error::other)? {
+        crate::cancel::check()?;
         buffer.copy_to_vec_interleaved(&mut wide);
         for frame in wide.chunks_exact(channels) {
             let sum: i32 = frame.iter().map(|sample| sample >> 16).sum();

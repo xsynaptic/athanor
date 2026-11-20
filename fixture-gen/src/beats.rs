@@ -39,7 +39,6 @@ impl BeatPattern {
         f64::midpoint(self.start_bpm, self.end_bpm)
     }
 
-    // Kick on the beat, a rolling bass on the other three sixteenths, a hat on the offbeat
     #[must_use]
     pub fn signal(&self, sample_rate: u32) -> Signal {
         let frames = seconds_to_frames(sample_rate, SECONDS);

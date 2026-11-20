@@ -239,6 +239,7 @@ fn feed(source: &Path, input: Input, frames: u64, out: &mut dyn Write) -> io::Re
     let mut bytes: Vec<u8> = Vec::new();
     let mut fed = 0_u64;
     while fed < frames {
+        crate::cancel::check()?;
         let Some(buffer) = decoded.next_buffer().map_err(io::Error::other)? else {
             return Err(io::Error::other(format!(
                 "source ended at {fed} of {frames} frames"

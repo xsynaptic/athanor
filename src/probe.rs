@@ -243,6 +243,7 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
     let mut peak = 0.0_f64;
 
     loop {
+        crate::cancel::check()?;
         let buffer = match source.next_buffer() {
             Ok(Some(buffer)) => buffer,
             Ok(None) => break,
@@ -330,7 +331,7 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
     Ok(())
 }
 
-// Symphonia keeps the first frame's offset private, so the metadata blocks are walked here; `None` when the walk fails
+// Symphonia keeps the first frame's offset private, so the metadata blocks are walked here
 fn flac_frames_offset(path: &Path) -> io::Result<Option<u64>> {
     let mut file = BufReader::new(File::open(path)?);
     let mut offset = 0_u64;

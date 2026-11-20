@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use fixture_gen::{Kind, Samples};
 use media_ingest::policy;
 
-// Containers carry depth differently (CAF writes 0 for ALAC, MP4 nothing), so each must agree with what was encoded
+// CAF writes 0 for ALAC and MP4 nothing, so each container must agree with what was encoded
 #[test]
 fn probe_reports_the_encoded_depth_of_every_valid_integer_fixture() {
     let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("probe-depth");
@@ -55,7 +55,6 @@ fn a_spent_decode_budget_refuses_as_decode_too_slow() {
     );
 }
 
-// Unfinalized libFLAC encodes end on a whole frame short of their claim; a cut frame or a set MD5 says the file is damaged
 #[test]
 fn a_short_tail_passes_only_on_a_whole_frame_with_its_md5_unset() {
     let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("probe-short-tail");

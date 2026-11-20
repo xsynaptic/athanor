@@ -9,7 +9,6 @@ use crate::pcm::Pcm;
 use crate::signal::{Signal, seconds_to_frames};
 use crate::wav::{self, Header};
 
-// Clears the roughly 10 s minimum probe enforces
 const SECONDS: f64 = 10.5;
 const CLAIMED_SECONDS: f64 = 10.0 * 60.0 * 60.0;
 // Under a second, as the vault's unfinalized encodes fall short
@@ -72,7 +71,6 @@ enum Alteration {
     None,
     Id3v2Prefix,
     ClaimedLength,
-    // Cuts the file at half its length, mid data chunk or mid frame
     Truncate,
     ShortTail(Tail),
 }

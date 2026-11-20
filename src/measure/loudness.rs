@@ -10,7 +10,7 @@ const ENERGY_OFFSET: f64 = 0.691;
 const GATING_BLOCKS: u64 = 4;
 const SHORT_TERM_BLOCKS: usize = 30;
 
-// The crate's histogram layout (0.1 LU bins from −70 LUFS), so merged histograms gate as the crate gates one
+// The crate's layout, so merged histograms gate as the crate gates one
 #[derive(Clone)]
 pub struct Histogram {
     counts: Box<[u64; BINS]>,
@@ -153,14 +153,13 @@ impl Histogram {
         Some(energy / blocks as f64)
     }
 
-    // BS.1770 gating: −70 LUFS absolute (no bin lies below it), then −10 LU relative
+    // The absolute −70 LUFS gate is the histogram's floor, so only the relative gate runs
     #[must_use]
     pub fn integrated(&self) -> Option<f64> {
         let relative = self.mean_energy(0)? * to_energy(-10.0 - ENERGY_OFFSET);
         self.mean_energy(gate_start(relative)).map(to_lufs)
     }
 
-    // EBU 3342: −20 LU relative gate, then the 10th to 95th percentile of what passes
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
@@ -343,7 +342,6 @@ pub struct Loudness {
     pub range_lu: Reading,
     pub sample_peak_dbfs: Reading,
     pub true_peak_dbtp: Reading,
-    // The crate's BS.1770 reference interpolator under-read seed masters by up to 0.87 dB, so ffmpeg's soxr oversamples instead
     pub true_peak_analyzer: String,
     pub gating_histogram: Histogram,
     pub short_term_histogram: Histogram,

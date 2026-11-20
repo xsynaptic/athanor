@@ -1,6 +1,5 @@
 use serde::Serialize;
 
-// Prototype defaults; the TOML policy file replaces this constant once the outputs are judged
 pub const DEFAULT: Policy = Policy {
     base: BasePolicy {
         sample_rate: 44_100,
@@ -42,7 +41,7 @@ pub struct Policy {
     pub derive: DerivePolicy,
 }
 
-// ffmpeg's soxr wrapper exposes no phase option, so the resample is always soxr's linear phase
+// ffmpeg's soxr wrapper has no phase option, so soxr's linear phase is implied
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct BasePolicy {
     pub sample_rate: u32,
@@ -80,14 +79,14 @@ impl DecodeBudget {
     }
 }
 
-// BPM folds by octaves into [bpm_fold_low, 2 x bpm_fold_low); the admin's halve and double buttons take what lands outside
+// BPM folds by octaves into [bpm_fold_low, 2 x bpm_fold_low)
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct AnalyzerPolicy {
     pub max_seconds: f64,
     pub bpm_fold_low: f64,
 }
 
-// LAME's own default quality, which etherloom's ffmpeg leaves unset; a FLAC metadata block holds under 16 MiB, so the cover cap sits well inside it
+// A FLAC metadata block holds under 16 MiB, so the cover cap sits well inside it
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct DerivePolicy {
     pub mp3_bitrate_kbps: u32,

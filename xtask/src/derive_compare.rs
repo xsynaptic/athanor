@@ -24,7 +24,7 @@ const CONTAINER: &str = "media-ingest-derive";
 const CONCURRENT_JOBS: usize = 4;
 const BASE_RATE: u32 = 44_100;
 const INGEST_SCRIPT: &str = r#"
-mkdir -p "$2" && /work/target/toolbox/release/media-ingest ingest "$1" --out "$2/ours" >"$2/ours.json" 2>"$2/ours.err"
+mkdir -p "$2" && /work/target/toolbox/release/media-ingest ingest "$1" --out "$2/ours" >/dev/null 2>"$2/ours.err"
 echo "$?"
 "#;
 const CONCAT_LOUDNESS_SCRIPT: &str = r#"
@@ -32,20 +32,22 @@ ffmpeg -nostdin -nostats -hide_banner -f concat -safe 0 -i /out/concat.txt -af "
   | grep -E '^lavfi\.r128\.(I|LRA)=' | tail -n 2
 "#;
 const DERIVE_SCRIPT: &str = r#"
-/work/target/toolbox/release/media-ingest derive "$1/ours/base.flac" --job "$1/job.json" --out "$1/derived" >"$1/derived.json" 2>"$1/derived.err"
+/work/target/toolbox/release/media-ingest derive "$1/ours/base.flac" --job "$1/job.json" --out "$1/derived" >/dev/null 2>"$1/derived.err"
 echo "$?"
 "#;
 // etherloom's MP3 recipe on the same base, compared over our length since its header can claim up to 46 samples more
+// Compared as f32, the decoder's own output; ffmpeg's s16 conversion rounds a buffer's tail apart from its NEON bulk
 const VERIFY_SCRIPT: &str = r#"
 j="$1"; b=/work/target/toolbox/release/media-ingest
 for f in "$j/ours/base.flac" "$j/derived/download.flac" "$j/derived/download.aiff"; do
-  "$b" probe "$f" | sed -n 's/.*"decoded_frames":\([0-9]*\).*"pcm_sha256":"\([0-9a-f]*\)".*/pcm=\1 \2/p'
+  "$b" probe "$f" --out "$j/probed" >/dev/null 2>&1
+  sed -n 's/.*"decoded_frames":\([0-9]*\).*"pcm_sha256":"\([0-9a-f]*\)".*/pcm=\1 \2/p' "$j/probed/manifest.json"
 done
 echo "mp3_bytes=$(ffmpeg -nostdin -v error -i "$j/derived/download.mp3" -f s16le - | wc -c)"
 ffmpeg -nostdin -v error -y -i "$j/ours/base.flac" -c:a libmp3lame -b:a 320k -id3v2_version 3 "$j/etherloom.mp3"
-n=$(ffmpeg -nostdin -v error -i "$j/derived/download.mp3" -f s16le - | wc -c)
-echo "ours_mp3=$(ffmpeg -nostdin -v error -i "$j/derived/download.mp3" -f s16le - | sha256sum | cut -c1-64)"
-echo "etherloom_mp3=$(ffmpeg -nostdin -v error -i "$j/etherloom.mp3" -f s16le - | head -c "$n" | sha256sum | cut -c1-64)"
+n=$(ffmpeg -nostdin -v error -i "$j/derived/download.mp3" -f f32le - | wc -c)
+echo "ours_mp3=$(ffmpeg -nostdin -v error -i "$j/derived/download.mp3" -f f32le - | sha256sum | cut -c1-64)"
+echo "etherloom_mp3=$(ffmpeg -nostdin -v error -i "$j/etherloom.mp3" -f f32le - | head -c "$n" | sha256sum | cut -c1-64)"
 echo "etherloom_mp3_bytes=$(ffmpeg -nostdin -v error -i "$j/etherloom.mp3" -f s16le - | wc -c)"
 for f in flac aiff mp3; do echo "tags.$f=$(ffprobe -v error -show_entries format_tags:stream_disposition=attached_pic -of json "$j/derived/download.$f" | tr -d '\n')"; done
 "#;
@@ -161,7 +163,7 @@ fn compare_release(
 
     let loudness: Vec<album::TrackLoudness> = tracks
         .iter()
-        .map(|track| album::read_manifest(&out.join(track.index.to_string()).join("ours.json")))
+        .map(|track| album::read_manifest(&ingest_manifest(out, track.index)))
         .collect::<Result<_, _>>()?;
     let merged = album::album(&loudness);
 
@@ -266,10 +268,14 @@ fn parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec
     })
 }
 
+fn ingest_manifest(out: &Path, index: usize) -> PathBuf {
+    out.join(index.to_string()).join("ours/manifest.json")
+}
+
 fn ingest(index: usize, member: &str, out: &Path) -> Result<Option<Track>, Failure> {
     let job = format!("/out/{index}");
     let exit = exec(INGEST_SCRIPT, &[&format!("/in/{member}"), &job])?;
-    let manifest_path = out.join(index.to_string()).join("ours.json");
+    let manifest_path = ingest_manifest(out, index);
     if exit.trim() == "65" {
         return Ok(None);
     }
@@ -347,7 +353,7 @@ fn r128_values(log: &str) -> Value {
     Value::Object(values)
 }
 
-// The release's own artwork when it has one, else a plain square; the job carries its pixel size
+// The release's own artwork when it has one, else a plain square
 fn prepare_cover(group: &Path, out: &Path) -> Result<Value, Failure> {
     let found: Option<PathBuf> = members(group)
         .map_err(|error| error.to_string())?
@@ -390,7 +396,7 @@ fn derive_and_verify(track: &Track, out: &Path) -> Result<Value, Failure> {
         let errors = fs::read_to_string(local.join("derived.err")).unwrap_or_default();
         return Err(format!("derive of {} failed: {errors}", track.member).into());
     }
-    let derived: Value = serde_json::from_slice(&fs::read(local.join("derived.json"))?)?;
+    let derived: Value = serde_json::from_slice(&fs::read(local.join("derived/manifest.json"))?)?;
     let log = exec(VERIFY_SCRIPT, &[&job])?;
     let field = |key: &str| {
         log.lines()

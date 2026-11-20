@@ -255,7 +255,7 @@ fn track(index: usize, member: &str, out: &Path) -> Result<Track, Failure> {
     let job = format!("/out/{index}");
     let ingest = Command::new("docker")
         .args(["exec", CONTAINER, "sh", "-c"])
-        .arg(r#"mkdir -p "$2" && /work/target/toolbox/release/media-ingest ingest "$1" --out "$2/ours" >"$2/ours.json" 2>"$2/ours.err""#)
+        .arg(r#"mkdir -p "$2" && /work/target/toolbox/release/media-ingest ingest "$1" --out "$2/ours" >/dev/null 2>"$2/ours.err""#)
         .args(["sh", &format!("/in/{member}"), &job])
         .status()?;
     if !ingest.success() {
@@ -263,8 +263,9 @@ fn track(index: usize, member: &str, out: &Path) -> Result<Track, Failure> {
             fs::read_to_string(out.join(index.to_string()).join("ours.err")).unwrap_or_default();
         return Err(format!("ingest of {member} failed: {errors}").into());
     }
-    let manifest: Value =
-        serde_json::from_slice(&fs::read(out.join(index.to_string()).join("ours.json"))?)?;
+    let manifest: Value = serde_json::from_slice(&fs::read(
+        out.join(index.to_string()).join("ours/manifest.json"),
+    )?)?;
     let stream = manifest["stream"].clone();
     let channels = usize::try_from(stream["channels"].as_u64().unwrap_or(2))?;
     let delay = stream["encoder_delay"].as_u64().unwrap_or(0);

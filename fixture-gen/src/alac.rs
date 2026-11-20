@@ -130,7 +130,6 @@ struct BitWriter {
 }
 
 impl BitWriter {
-    // Writes the low `bits` of `value`, most significant first
     fn write(&mut self, value: u32, bits: u32) {
         let mask = if bits == 32 {
             u32::MAX

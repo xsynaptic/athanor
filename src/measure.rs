@@ -4,8 +4,8 @@ pub mod musical;
 pub mod peaks;
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Instant;
@@ -13,6 +13,7 @@ use std::time::Instant;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::commit::commit;
 use crate::policy::AnalyzerPolicy;
 use crate::probe::{self, Notice, Report};
 use crate::subprocess::{self, run, run_piped};
@@ -26,11 +27,11 @@ const FPCALC: &str = "fpcalc";
 const CHROMAPRINT_ALGORITHM: u32 = 2;
 const NEAR_SILENT_DBFS: f64 = -60.0;
 const CLIP_RUN: u32 = 3;
-// Audibility follows density; an estimate until a listening test on the seed set's borderline tracks
+// Audibility follows density; an estimate until the deferred listening test
 const CLIP_RUNS_PER_MINUTE: f64 = 10.0;
 const LONGEST_COUNTED_RUN: u32 = 64;
 
-// 4x can miss a peak near Nyquist by 0.1 dB; 8x in float read within 0.004 dB of 32x in double on the local excerpts
+// 4x can miss a peak near Nyquist by 0.1 dB
 pub(crate) fn true_peak_chain(rate: u32) -> String {
     format!(
         "aformat=sample_fmts=flt,aresample={}:resampler=soxr:precision=20:cutoff=0.995,aformat=sample_fmts=flt,astats=measure_perchannel=none:measure_overall=Peak_level",
@@ -157,19 +158,6 @@ pub struct Timings {
 
 fn notice(code: &'static str, detail: String) -> Notice {
     Notice { code, detail }
-}
-
-// Write then rename, so a crash never leaves a complete-looking output
-fn commit(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let partial = path.with_extension("partial");
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&partial)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(&partial, path)
 }
 
 pub(crate) fn file_sha256(path: &Path) -> io::Result<String> {
@@ -329,7 +317,6 @@ pub fn measure(base: &Path, out: &Path, analyzers: &AnalyzerPolicy) -> io::Resul
 
 type Decoded = (Meter, Clipping, Vec<u8>, u32, Reading, f64);
 
-// One decode of the base feeds the meter and the clipping count in process, and the band split and true peak through ffmpeg
 fn decode_pass(base: &Path) -> io::Result<Decoded> {
     let started = Instant::now();
     let Some(mut source) = probe::open(base, &mut Report::default())? else {
@@ -388,6 +375,7 @@ fn decode_pass(base: &Path) -> io::Result<Decoded> {
             let mut floats: Vec<f64> = Vec::new();
             let mut bytes: Vec<u8> = Vec::new();
             while let Some(buffer) = source.next_buffer().map_err(io::Error::other)? {
+                crate::cancel::check()?;
                 buffer.copy_to_vec_interleaved(&mut wide);
                 frames += (wide.len() / channels) as u64;
                 floats.clear();

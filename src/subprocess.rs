@@ -3,7 +3,6 @@ use std::process::{Command, Stdio};
 use std::thread;
 
 // Feeds stdin on this thread while stdout and stderr drain on others, so no pipe fills and deadlocks
-// Returns the drained output with the child's stderr, which some filters report into
 pub(crate) fn run_piped<T: Send>(
     program: &str,
     args: &[String],
@@ -111,7 +110,7 @@ pub(crate) struct Finished {
     pub(crate) stderr: String,
 }
 
-// For tools that read the base by path; a non-zero exit is the caller's to judge
+// A non-zero exit is the caller's to judge
 pub(crate) fn run(program: &str, args: &[String]) -> io::Result<Finished> {
     #[expect(
         clippy::disallowed_methods,

@@ -40,7 +40,7 @@ ffmpeg -nostdin -nostats -i "$base" -af "aformat=sample_fmts=dbl,aresample=70560
   | sed -n 's/.*Peak level dB: */truth_true_peak_dbtp=/p' | tail -n 1
 "#;
 const OURS_SCRIPT: &str = r#"
-/work/target/toolbox/release/media-ingest ingest "$1" --out "$2/ours" >"$2/ours.json" 2>"$2/ours.err"
+/work/target/toolbox/release/media-ingest ingest "$1" --out "$2/ours" >/dev/null 2>"$2/ours.err"
 echo "$?"
 "#;
 
@@ -171,8 +171,8 @@ fn try_compare_member(
     let host_job = out.join(index.to_string());
     fs::create_dir_all(&host_job)?;
     let ours_exit = exec(OURS_SCRIPT, &[&format!("/in/{member}"), &job])?;
-    let manifest: Value =
-        serde_json::from_slice(&fs::read(host_job.join("ours.json"))?).unwrap_or(Value::Null);
+    let manifest: Value = serde_json::from_slice(&fs::read(host_job.join("ours/manifest.json"))?)
+        .unwrap_or(Value::Null);
     let measurements = manifest.get("measurements").cloned().unwrap_or(Value::Null);
     if measurements.is_null() {
         let errors = fs::read_to_string(host_job.join("ours.err")).unwrap_or_default();

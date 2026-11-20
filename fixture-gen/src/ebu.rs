@@ -34,7 +34,6 @@ pub enum Expected {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Measure {
-    // Momentary, short-term and integrated all read the value
     Steady,
     Integrated,
     ShortTermAfter { seconds: f64 },
@@ -280,7 +279,7 @@ fn cycle(index: usize, period: usize) -> f64 {
     (TAU * index_to_float(index % period) / index_to_float(period)).sin()
 }
 
-// Blackman-windowed sinc, unity gain at DC; `cutoff` is a fraction of the sample rate
+// `cutoff` is a fraction of the sample rate
 fn lowpass(cutoff: f64) -> Result<Vec<f64>, Error> {
     if !(0.0..0.5).contains(&cutoff) {
         return Err("lowpass cutoff must sit below Nyquist".into());

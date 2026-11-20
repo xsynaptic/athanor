@@ -730,13 +730,17 @@ fn compare_worker(binary: &Path, work: &Path, members: &[PathBuf], next: &Atomic
         let Some(path) = members.get(index) else {
             return done;
         };
-        done.push((index, compare_member(binary, work, path)));
+        done.push((index, compare_member(binary, work, index, path)));
     }
 }
 
-fn compare_member(binary: &Path, work: &Path, path: &Path) -> Result<Value, String> {
+fn compare_member(binary: &Path, work: &Path, index: usize, path: &Path) -> Result<Value, String> {
     let member = relative(path, work);
-    let probe = probe(binary, path);
+    let probe = probe(
+        binary,
+        path,
+        &work.with_extension("probe").join(index.to_string()),
+    );
     let codec = match probe.get("sample_format").and_then(Value::as_str) {
         Some("f32") => "pcm_f32le",
         Some("f64") => "pcm_f64le",
@@ -793,24 +797,37 @@ fn drain(stream: Option<&mut impl Read>) -> Vec<u8> {
     buffer
 }
 
-fn probe(binary: &Path, path: &Path) -> Value {
-    let output =
-        match output_with_timeout(Command::new(binary).arg("probe").arg(path), PROBE_TIMEOUT) {
-            Ok(Some(output)) => output,
-            Ok(None) => return json!({ "timed_out": true }),
-            Err(error) => {
-                return json!({ "crashed": -2, "stderr": format!("could not run probe: {error}") });
-            }
-        };
-    if !output.status.success() {
+// Exit 65 is a refusal, which the report records like any other probe
+fn probe(binary: &Path, path: &Path, out: &Path) -> Value {
+    let mut command = Command::new(binary);
+    command.arg("probe").arg(path).arg("--out").arg(out);
+    let output = match output_with_timeout(&mut command, PROBE_TIMEOUT) {
+        Ok(Some(output)) => output,
+        Ok(None) => return json!({ "timed_out": true }),
+        Err(error) => {
+            return json!({ "crashed": -2, "stderr": format!("could not run probe: {error}") });
+        }
+    };
+    if !matches!(output.status.code(), Some(0 | 65)) {
         return json!({
             "crashed": output.status.code(),
             "stderr": String::from_utf8_lossy(&output.stderr),
         });
     }
-    serde_json::from_slice(&output.stdout).unwrap_or_else(
-        |error| json!({ "crashed": -1, "stderr": format!("unreadable probe output: {error}") }),
-    )
+    let manifest = fs::read(out.join("manifest.json"))
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| {
+            serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string())
+        });
+    if let Err(error) = fs::remove_dir_all(out) {
+        eprintln!("xtask: could not remove {}: {error}", out.display());
+    }
+    match manifest {
+        Ok(manifest) => manifest.get("probe").cloned().unwrap_or(Value::Null),
+        Err(error) => {
+            json!({ "crashed": -1, "stderr": format!("unreadable probe manifest: {error}") })
+        }
+    }
 }
 
 // A failing docker exec means the toolbox, not the file, so it stops the run

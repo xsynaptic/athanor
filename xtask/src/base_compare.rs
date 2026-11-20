@@ -41,7 +41,7 @@ awk -v started="$started" -v ended="$(date +%s.%N)" 'BEGIN { print ended - start
 // A second run of ours checks that the base is byte-reproducible
 const OURS_SCRIPT: &str = r#"
 bin=/work/target/toolbox/release/media-ingest
-"$bin" ingest "$1" --out "$2/ours" >"$2/ours.json" 2>"$2/ours.err"
+"$bin" ingest "$1" --out "$2/ours" >/dev/null 2>"$2/ours.err"
 echo "$?"
 if [ -e "$2/ours/base.flac" ]; then
   "$bin" ingest "$1" --out "$2/again" >/dev/null 2>&1
@@ -217,8 +217,8 @@ fn try_compare_member(
     let mut ours_lines = ours.lines();
     let ours_exit = ours_lines.next().unwrap_or_default().trim().to_owned();
     let reproducible = ours_lines.next().unwrap_or_default().trim().to_owned();
-    let manifest: Value =
-        serde_json::from_slice(&fs::read(host_job.join("ours.json"))?).unwrap_or(Value::Null);
+    let manifest: Value = serde_json::from_slice(&fs::read(host_job.join("ours/manifest.json"))?)
+        .unwrap_or(Value::Null);
     let ours_errors = fs::read_to_string(host_job.join("ours.err")).unwrap_or_default();
 
     let etherloom = exec(
@@ -315,7 +315,6 @@ impl Decoded {
         })
     }
 
-    // Tops up `pending` with at least `wanted` samples unless the stream ends first
     fn fill(&mut self, wanted: usize) -> Result<(), Box<dyn Error + Send + Sync>> {
         while !self.done && self.pending.len() < wanted {
             let Some(packet) = self.format.next_packet()? else {

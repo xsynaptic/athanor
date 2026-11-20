@@ -15,7 +15,7 @@ use crate::subprocess::{self, run_piped, run_reading};
 
 const FFMPEG: &str = "ffmpeg";
 const CODEC: &str = "opus";
-// The reference decoder, as browsers ship it; ffmpeg's native decoder is the default otherwise
+// The reference decoder browsers ship, not ffmpeg's native default
 const DECODER: &str = "libopus";
 
 #[derive(Serialize)]
@@ -202,6 +202,7 @@ fn encode(base: &Path, output: &Path, policy: &StreamPolicy) -> io::Result<(Enco
             let mut samples: Vec<i16> = Vec::new();
             let mut bytes: Vec<u8> = Vec::new();
             while let Some(buffer) = source.next_buffer().map_err(io::Error::other)? {
+                crate::cancel::check()?;
                 buffer.copy_to_vec_interleaved(&mut samples);
                 input_frames += (samples.len() / channels) as u64;
                 bytes.clear();
@@ -230,8 +231,7 @@ fn encode(base: &Path, output: &Path, policy: &StreamPolicy) -> io::Result<(Enco
     ))
 }
 
-// Decoded raw, as a player's decoder hands it over, then trimmed here by the delay and count a player would use
-// ffmpeg's own edit list handling trims the delay but keeps the end padding
+// ffmpeg's own edit list handling trims the delay but keeps the end padding, so the raw decode is trimmed here
 fn measure(
     stream: &Path,
     channels: usize,

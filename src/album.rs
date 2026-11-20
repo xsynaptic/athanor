@@ -21,7 +21,6 @@ impl Stored {
     }
 }
 
-// The loudness block of a track's ingest manifest, as etherloom stores it
 #[derive(Deserialize)]
 pub struct TrackLoudness {
     gating_histogram: Histogram,
@@ -39,7 +38,7 @@ pub struct Album {
     pub true_peak_dbtp: Reading,
 }
 
-// The release as one recording: merged histograms gate as one programme, and the peak is the loudest track's
+// Merged histograms gate the release as one programme rather than averaging its tracks
 #[must_use]
 pub fn album(tracks: &[TrackLoudness]) -> Album {
     let mut gating = Histogram::default();
