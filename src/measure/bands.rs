@@ -1,9 +1,9 @@
 use std::io::{self, BufReader, Read};
 
 // etherloom's bandsParams, so the player reads one format from either generator
-pub const BAND_COUNT: usize = 3;
-pub const EDGES_HZ: [u32; 2] = [200, 2000];
-pub const SAMPLES_PER_FRAME: u32 = 1024;
+pub(crate) const BAND_COUNT: usize = 3;
+pub(crate) const EDGES_HZ: [u32; 2] = [200, 2000];
+pub(crate) const SAMPLES_PER_FRAME: u32 = 1024;
 const FORMAT_VERSION: i32 = 1;
 const DECIBEL_RANGE: u32 = 60;
 const VALUE_KIND_RMS_DB: u32 = 1;
@@ -11,7 +11,7 @@ const FILTER_ORDER: &str = "4th";
 
 // An explicit average, since ffmpeg's default stereo downmix reads 1.41 times louder than the peaks
 #[must_use]
-pub fn filter(input: &str, channels: usize) -> String {
+pub(crate) fn filter(input: &str, channels: usize) -> String {
     let share = if channels == 1 { "1" } else { "0.5" };
     let mix = (0..channels)
         .map(|channel| format!("{share}*c{channel}"))
@@ -75,7 +75,7 @@ fn close(levels: &mut Vec<u8>, squares: &mut [f64; BAND_COUNT], in_frame: &mut u
 }
 
 #[must_use]
-pub fn file(levels: &[u8], sample_rate: u32) -> Vec<u8> {
+pub(crate) fn file(levels: &[u8], sample_rate: u32) -> Vec<u8> {
     let frames = u32::try_from(levels.len() / BAND_COUNT).unwrap_or(u32::MAX);
     let mut bytes = Vec::with_capacity(36 + levels.len());
     bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());

@@ -34,45 +34,45 @@ pub const DEFAULT: Policy = Policy {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Policy {
-    pub base: BasePolicy,
-    pub stream: StreamPolicy,
+    pub(crate) base: BasePolicy,
+    pub(crate) stream: StreamPolicy,
     pub decode_budget: DecodeBudget,
     pub analyzers: AnalyzerPolicy,
-    pub derive: DerivePolicy,
+    pub(crate) derive: DerivePolicy,
 }
 
 // ffmpeg's soxr wrapper has no phase option, so soxr's linear phase is implied
 #[derive(Clone, Copy, Debug, Serialize)]
-pub struct BasePolicy {
-    pub sample_rate: u32,
-    pub soxr_precision: u32,
-    pub soxr_cutoff: f64,
-    pub flac_compression_level: u32,
-    pub headroom_db: f64,
+pub(crate) struct BasePolicy {
+    pub(crate) sample_rate: u32,
+    pub(crate) soxr_precision: u32,
+    pub(crate) soxr_cutoff: f64,
+    pub(crate) flac_compression_level: u32,
+    pub(crate) headroom_db: f64,
 }
 
 // Written out so an ffmpeg upgrade that moves a default cannot move the stream
 #[derive(Clone, Copy, Debug, Serialize)]
-pub struct StreamPolicy {
-    pub sample_rate: u32,
-    pub soxr_precision: u32,
-    pub soxr_cutoff: f64,
-    pub bitrate_kbps: u32,
-    pub frame_ms: u32,
-    pub compression_level: u32,
+pub(crate) struct StreamPolicy {
+    pub(crate) sample_rate: u32,
+    pub(crate) soxr_precision: u32,
+    pub(crate) soxr_cutoff: f64,
+    pub(crate) bitrate_kbps: u32,
+    pub(crate) frame_ms: u32,
+    pub(crate) compression_level: u32,
 }
 
 // Thread CPU time, so a congested box cannot trip it; wall-clock limits belong to the caller's job timeout
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct DecodeBudget {
     pub grace_cpu_seconds: f64,
-    pub floor_realtime: f64,
+    pub(crate) floor_realtime: f64,
     pub ceiling_cpu_seconds: f64,
 }
 
 impl DecodeBudget {
     #[must_use]
-    pub fn allows(&self, cpu_seconds: f64, audio_seconds: f64) -> bool {
+    pub(crate) fn allows(&self, cpu_seconds: f64, audio_seconds: f64) -> bool {
         let allowed = (self.grace_cpu_seconds + audio_seconds / self.floor_realtime)
             .min(self.ceiling_cpu_seconds);
         cpu_seconds <= allowed
@@ -82,14 +82,14 @@ impl DecodeBudget {
 // BPM folds by octaves into [bpm_fold_low, 2 x bpm_fold_low)
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct AnalyzerPolicy {
-    pub max_seconds: f64,
+    pub(crate) max_seconds: f64,
     pub bpm_fold_low: f64,
 }
 
 // A FLAC metadata block holds under 16 MiB, so the cover cap sits well inside it
 #[derive(Clone, Copy, Debug, Serialize)]
-pub struct DerivePolicy {
-    pub mp3_bitrate_kbps: u32,
-    pub mp3_quality: u32,
-    pub cover_max_bytes: u64,
+pub(crate) struct DerivePolicy {
+    pub(crate) mp3_bitrate_kbps: u32,
+    pub(crate) mp3_quality: u32,
+    pub(crate) cover_max_bytes: u64,
 }

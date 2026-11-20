@@ -29,79 +29,80 @@ const JPEG_MAGIC: &[u8] = &[0xff, 0xd8, 0xff];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Job {
-    pub tags: Tags,
-    pub track_loudness: Loudness,
-    pub album_loudness: Option<Loudness>,
-    pub cover: Option<Cover>,
+pub(crate) struct Job {
+    pub(crate) tags: Tags,
+    pub(crate) track_loudness: Loudness,
+    pub(crate) album_loudness: Option<Loudness>,
+    pub(crate) cover: Option<Cover>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
-pub struct Tags {
-    pub title: Option<String>,
-    pub artist: Option<String>,
-    pub album_artist: Option<String>,
-    pub album: Option<String>,
-    pub track_number: Option<u32>,
-    pub track_total: Option<u32>,
-    pub disc_number: Option<u32>,
-    pub disc_total: Option<u32>,
-    pub date: Option<String>,
-    pub genre: Option<String>,
-    pub label: Option<String>,
-    pub catalog_number: Option<String>,
-    pub isrc: Option<String>,
-    pub url: Option<String>,
-    pub comment: Option<String>,
+pub(crate) struct Tags {
+    pub(crate) title: Option<String>,
+    pub(crate) artist: Option<String>,
+    pub(crate) album_artist: Option<String>,
+    pub(crate) album: Option<String>,
+    pub(crate) track_number: Option<u32>,
+    pub(crate) track_total: Option<u32>,
+    pub(crate) disc_number: Option<u32>,
+    pub(crate) disc_total: Option<u32>,
+    pub(crate) date: Option<String>,
+    pub(crate) genre: Option<String>,
+    pub(crate) label: Option<String>,
+    pub(crate) catalog_number: Option<String>,
+    pub(crate) isrc: Option<String>,
+    pub(crate) url: Option<String>,
+    pub(crate) comment: Option<String>,
 }
 
 // `None` for silence, whose loudness is −inf
 #[derive(Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields)]
-pub struct Loudness {
-    pub integrated_lufs: Option<f64>,
-    pub true_peak_dbtp: Option<f64>,
+pub(crate) struct Loudness {
+    pub(crate) integrated_lufs: Option<f64>,
+    pub(crate) true_peak_dbtp: Option<f64>,
 }
 
 // etherloom passes the pixel size the FLAC picture block records, so no image parser runs here
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Cover {
-    pub path: PathBuf,
-    pub width: u32,
-    pub height: u32,
+pub(crate) struct Cover {
+    pub(crate) path: PathBuf,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
 }
 
 #[derive(Serialize, Default)]
-pub struct ReplayGain {
-    pub track_gain: Option<String>,
-    pub track_peak: Option<String>,
-    pub album_gain: Option<String>,
-    pub album_peak: Option<String>,
+pub(crate) struct ReplayGain {
+    pub(crate) track_gain: Option<String>,
+    pub(crate) track_peak: Option<String>,
+    pub(crate) album_gain: Option<String>,
+    pub(crate) album_peak: Option<String>,
 }
 
 #[derive(Serialize)]
-pub struct Download {
-    pub format: &'static str,
-    pub path: PathBuf,
-    pub bytes: u64,
-    pub sha256: String,
+pub(crate) struct Download {
+    pub(crate) format: &'static str,
+    pub(crate) path: PathBuf,
+    pub(crate) bytes: u64,
+    pub(crate) sha256: String,
 }
 
 #[derive(Serialize)]
-pub struct Derived {
-    pub downloads: Vec<Download>,
-    pub replaygain: ReplayGain,
-    pub encode_seconds: f64,
-    pub seconds: f64,
+pub(crate) struct Derived {
+    pub(crate) downloads: Vec<Download>,
+    pub(crate) replaygain: ReplayGain,
+    pub(crate) encode_seconds: f64,
+    pub(crate) seconds: f64,
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "Prototype; step 4 narrows the public surface"
-)]
-pub fn derive(base: &Path, job: &Job, out: &Path, policy: &DerivePolicy) -> io::Result<Derived> {
+pub(crate) fn derive(
+    base: &Path,
+    job: &Job,
+    out: &Path,
+    policy: &DerivePolicy,
+) -> io::Result<Derived> {
     let started = Instant::now();
     let cover = job
         .cover

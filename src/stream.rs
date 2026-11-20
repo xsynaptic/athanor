@@ -1,4 +1,4 @@
-pub mod mp4;
+mod mp4;
 
 use std::fs;
 use std::io;
@@ -19,47 +19,43 @@ const CODEC: &str = "opus";
 const DECODER: &str = "libopus";
 
 #[derive(Serialize)]
-pub struct Stream {
-    pub path: PathBuf,
-    pub sha256: String,
-    pub bytes: u64,
-    pub codec: &'static str,
-    pub encoder: String,
-    pub filter: String,
-    pub bitrate_kbps: u32,
-    pub average_kbps: f64,
-    pub sample_rate: u32,
-    pub channels: usize,
-    pub input_frames: u64,
-    pub encoder_delay: u32,
-    pub valid_frames: u64,
-    pub container: mp4::Facts,
-    pub edit_list_agrees: bool,
-    pub decoded: Decoded,
-    pub seconds: Timings,
+pub(crate) struct Stream {
+    pub(crate) path: PathBuf,
+    pub(crate) sha256: String,
+    pub(crate) bytes: u64,
+    pub(crate) codec: &'static str,
+    pub(crate) encoder: String,
+    pub(crate) filter: String,
+    pub(crate) bitrate_kbps: u32,
+    pub(crate) average_kbps: f64,
+    pub(crate) sample_rate: u32,
+    pub(crate) channels: usize,
+    pub(crate) input_frames: u64,
+    pub(crate) encoder_delay: u32,
+    pub(crate) valid_frames: u64,
+    pub(crate) container: mp4::Facts,
+    pub(crate) edit_list_agrees: bool,
+    pub(crate) decoded: Decoded,
+    pub(crate) seconds: Timings,
 }
 
 #[derive(Serialize)]
-pub struct Decoded {
-    pub decoder: String,
-    pub raw_frames: u64,
-    pub integrated_lufs: Reading,
-    pub sample_peak_dbfs: Reading,
-    pub true_peak_dbtp: Reading,
-    pub true_peak_analyzer: String,
+pub(crate) struct Decoded {
+    pub(crate) decoder: String,
+    pub(crate) raw_frames: u64,
+    pub(crate) integrated_lufs: Reading,
+    pub(crate) sample_peak_dbfs: Reading,
+    pub(crate) true_peak_dbtp: Reading,
+    pub(crate) true_peak_analyzer: String,
 }
 
 #[derive(Serialize)]
-pub struct Timings {
-    pub encode: f64,
-    pub measure: f64,
+pub(crate) struct Timings {
+    pub(crate) encode: f64,
+    pub(crate) measure: f64,
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "Prototype; step 4 narrows the public surface"
-)]
-pub fn make(base: &Path, out: &Path, policy: &StreamPolicy) -> io::Result<Stream> {
+pub(crate) fn make(base: &Path, out: &Path, policy: &StreamPolicy) -> io::Result<Stream> {
     let started = Instant::now();
     let output = out.join("stream.mp4");
     let partial = out.join("stream.mp4.partial");

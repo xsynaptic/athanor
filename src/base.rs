@@ -13,14 +13,14 @@ const FFMPEG: &str = "ffmpeg";
 const BASE_BITS: u32 = 16;
 
 #[derive(Serialize)]
-pub struct Base {
-    pub path: PathBuf,
-    pub filter: Option<String>,
-    pub resampled_from: Option<u32>,
-    pub resampled_peak_dbfs: Option<f64>,
-    pub gain_db: Option<f64>,
-    pub warnings: Vec<Notice>,
-    pub seconds: f64,
+pub(crate) struct Base {
+    pub(crate) path: PathBuf,
+    pub(crate) filter: Option<String>,
+    pub(crate) resampled_from: Option<u32>,
+    pub(crate) resampled_peak_dbfs: Option<f64>,
+    pub(crate) gain_db: Option<f64>,
+    pub(crate) warnings: Vec<Notice>,
+    pub(crate) seconds: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -38,11 +38,7 @@ impl Input {
     }
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "Prototype; step 4 narrows the public surface"
-)]
-pub fn make(
+pub(crate) fn make(
     source: &Path,
     report: &Report,
     output: &Path,

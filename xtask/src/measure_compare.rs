@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use media_ingest::measure::musical;
 use media_ingest::policy;
 
-use crate::base_compare::{build_toolbox, groups};
+use crate::base_compare::{build_toolbox, groups, read_manifest};
 use crate::corpus::{IMAGE, extension, members, unpack};
 use crate::workspace_root;
 
@@ -171,8 +171,7 @@ fn try_compare_member(
     let host_job = out.join(index.to_string());
     fs::create_dir_all(&host_job)?;
     let ours_exit = exec(OURS_SCRIPT, &[&format!("/in/{member}"), &job])?;
-    let manifest: Value = serde_json::from_slice(&fs::read(host_job.join("ours/manifest.json"))?)
-        .unwrap_or(Value::Null);
+    let manifest = read_manifest(&host_job.join("ours/manifest.json"))?;
     let measurements = manifest.get("measurements").cloned().unwrap_or(Value::Null);
     if measurements.is_null() {
         let errors = fs::read_to_string(host_job.join("ours.err")).unwrap_or_default();

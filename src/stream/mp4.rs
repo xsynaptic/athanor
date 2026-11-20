@@ -5,28 +5,24 @@ use std::path::Path;
 use serde::Serialize;
 
 #[derive(Serialize, Clone, Copy)]
-pub struct Edit {
-    pub segment_duration: u64,
-    pub media_time: i64,
+pub(crate) struct Edit {
+    pub(crate) segment_duration: u64,
+    pub(crate) media_time: i64,
 }
 
 #[derive(Serialize, Default)]
-pub struct Facts {
-    pub faststart: bool,
-    pub movie_timescale: u32,
-    pub media_timescale: u32,
-    pub edit_list: Vec<Edit>,
-    pub pre_skip: Option<u16>,
-    pub packets: u64,
-    pub packet_frames: u64,
+pub(crate) struct Facts {
+    pub(crate) faststart: bool,
+    pub(crate) movie_timescale: u32,
+    pub(crate) media_timescale: u32,
+    pub(crate) edit_list: Vec<Edit>,
+    pub(crate) pre_skip: Option<u16>,
+    pub(crate) packets: u64,
+    pub(crate) packet_frames: u64,
 }
 
 // Our own encoder's output, so a malformed box is an internal error rather than a refusal
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "Prototype; step 4 narrows the public surface"
-)]
-pub fn read(path: &Path) -> io::Result<Facts> {
+pub(crate) fn read(path: &Path) -> io::Result<Facts> {
     let mut file = File::open(path)?;
     let length = file.metadata()?.len();
     let mut offset = 0_u64;

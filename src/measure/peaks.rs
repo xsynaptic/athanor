@@ -1,14 +1,14 @@
 use std::io;
 
 // etherloom's waveformParams; the flags are pinned there so the worker, tests and player agree
-pub const SAMPLES_PER_PIXEL: u32 = 256;
-pub const BITS: u32 = 8;
-pub const OVERVIEW_BUCKETS: usize = 200;
+pub(crate) const SAMPLES_PER_PIXEL: u32 = 256;
+pub(crate) const BITS: u32 = 8;
+pub(crate) const OVERVIEW_BUCKETS: usize = 200;
 const V1_HEADER_BYTES: usize = 20;
 const FLAG_EIGHT_BIT: u32 = 1;
 
 #[must_use]
-pub fn args(base: &str, dat: &str) -> Vec<String> {
+pub(crate) fn args(base: &str, dat: &str) -> Vec<String> {
     [
         "-i",
         base,
@@ -62,7 +62,7 @@ pub(crate) fn amplitudes(dat: &[u8]) -> io::Result<Vec<f64>> {
     reason = "Pair counts stay far below 2^52"
 )]
 #[must_use]
-pub fn overview(amplitudes: &[f64]) -> Vec<f64> {
+pub(crate) fn overview(amplitudes: &[f64]) -> Vec<f64> {
     let length = amplitudes.len();
     let mut levels = Vec::with_capacity(OVERVIEW_BUCKETS);
     for bucket in 0..OVERVIEW_BUCKETS {

@@ -1,14 +1,14 @@
 pub mod album;
-pub mod base;
+mod base;
 mod cancel;
 mod commit;
-pub mod derive;
+mod derive;
 pub mod measure;
 pub mod policy;
 pub mod probe;
 mod progress;
 mod run;
-pub mod stream;
+mod stream;
 mod subprocess;
 
 pub use run::run;

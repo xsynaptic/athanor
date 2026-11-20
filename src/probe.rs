@@ -65,26 +65,26 @@ pub struct Notice {
 
 #[derive(Serialize, Default)]
 pub struct Report {
-    pub bytes: u64,
-    pub marker: String,
-    pub container: Option<&'static str>,
-    pub codec: Option<String>,
-    pub sample_rate: Option<u32>,
-    pub channels: Option<usize>,
+    pub(crate) bytes: u64,
+    pub(crate) marker: String,
+    pub(crate) container: Option<&'static str>,
+    pub(crate) codec: Option<String>,
+    pub(crate) sample_rate: Option<u32>,
+    pub(crate) channels: Option<usize>,
     pub bits_per_sample: Option<u32>,
-    pub sample_format: Option<&'static str>,
+    pub(crate) sample_format: Option<&'static str>,
     pub claimed_frames: Option<u64>,
     pub decoded_frames: u64,
-    pub md5: &'static str,
-    pub pcm_sha256: Option<String>,
-    pub stopped_by: Option<String>,
+    pub(crate) md5: &'static str,
+    pub(crate) pcm_sha256: Option<String>,
+    pub(crate) stopped_by: Option<String>,
     // Bytes past the last whole FLAC frame; a cut frame leaves some, a clean short tail none
-    pub trailing_bytes: Option<u64>,
-    pub peak_dbfs: Option<f64>,
+    pub(crate) trailing_bytes: Option<u64>,
+    pub(crate) peak_dbfs: Option<f64>,
     pub refusal: Option<Notice>,
     pub warnings: Vec<Notice>,
-    pub decode_seconds: f64,
-    pub decode_cpu_seconds: f64,
+    pub(crate) decode_seconds: f64,
+    pub(crate) decode_cpu_seconds: f64,
 }
 
 fn notice(code: &'static str, detail: impl Into<String>) -> Notice {
@@ -106,10 +106,8 @@ fn read_marker(path: &Path) -> io::Result<String> {
         .collect())
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "Prototype; step 4 narrows the public surface"
-)]
+/// # Errors
+/// Only when the upload cannot be read; a file the rules refuse is a report with its refusal set
 pub fn probe(path: &Path, policy: &Policy) -> io::Result<Report> {
     let mut report = Report {
         bytes: std::fs::metadata(path)?.len(),

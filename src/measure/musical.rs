@@ -19,7 +19,7 @@ const MIN_INLIER_WINDOWS: usize = 8;
 
 #[derive(Serialize)]
 #[serde(untagged)]
-pub enum Bpm {
+pub(crate) enum Bpm {
     Value {
         analyzer: String,
         bpm: f64,
@@ -43,7 +43,7 @@ pub struct Stability {
 
 #[derive(Serialize)]
 #[serde(untagged)]
-pub enum Key {
+pub(crate) enum Key {
     Value {
         analyzer: String,
         tonic: String,
@@ -61,11 +61,7 @@ pub struct Tempo {
     pub stability: Stability,
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "Prototype; step 4 narrows the public surface"
-)]
-pub fn analyze(base: &Path, out: &Path, policy: &AnalyzerPolicy) -> io::Result<(Bpm, Key)> {
+pub(crate) fn analyze(base: &Path, out: &Path, policy: &AnalyzerPolicy) -> io::Result<(Bpm, Key)> {
     let bpm_analyzer = subprocess::version(QM_BEATS, "--version");
     let key_analyzer = subprocess::version(KEYDETECT, "--version");
     let wav = out.join("analysis.wav");

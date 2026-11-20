@@ -12,7 +12,7 @@ const SHORT_TERM_BLOCKS: usize = 30;
 
 // The crate's layout, so merged histograms gate as the crate gates one
 #[derive(Clone)]
-pub struct Histogram {
+pub(crate) struct Histogram {
     counts: Box<[u64; BINS]>,
 }
 
@@ -126,7 +126,7 @@ impl Histogram {
         }
     }
 
-    pub fn merge(&mut self, other: &Self) {
+    pub(crate) fn merge(&mut self, other: &Self) {
         for (count, added) in self.counts.iter_mut().zip(other.counts.iter()) {
             *count += added;
         }
@@ -155,7 +155,7 @@ impl Histogram {
 
     // The absolute −70 LUFS gate is the histogram's floor, so only the relative gate runs
     #[must_use]
-    pub fn integrated(&self) -> Option<f64> {
+    pub(crate) fn integrated(&self) -> Option<f64> {
         let relative = self.mean_energy(0)? * to_energy(-10.0 - ENERGY_OFFSET);
         self.mean_energy(gate_start(relative)).map(to_lufs)
     }
@@ -167,7 +167,7 @@ impl Histogram {
         reason = "Percentile ranks of a block count, as the crate computes them"
     )]
     #[must_use]
-    pub fn range(&self) -> Option<f64> {
+    pub(crate) fn range(&self) -> Option<f64> {
         let relative = self.mean_energy(0)? * to_energy(-20.0 - ENERGY_OFFSET);
         let start = gate_start(relative);
         let below: u64 = self.counts.iter().take(start).sum();
@@ -204,11 +204,9 @@ pub struct Meter {
     recent_blocks: VecDeque<f64>,
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "Prototype; step 4 narrows the public surface"
-)]
 impl Meter {
+    /// # Errors
+    /// When ebur128 cannot take the channel count or rate
     pub fn new(channels: usize, rate: u32) -> Result<Self, ebur128::Error> {
         let mode = Mode::I | Mode::S | Mode::SAMPLE_PEAK | Mode::HISTOGRAM;
         let channel_count = u32::try_from(channels).map_err(|_overflow| ebur128::Error::NoMem)?;
@@ -223,6 +221,8 @@ impl Meter {
         })
     }
 
+    /// # Errors
+    /// When ebur128 rejects the frames
     pub fn add(&mut self, interleaved: &[f64]) -> Result<(), ebur128::Error> {
         let mut rest = interleaved;
         while !rest.is_empty() {
@@ -262,10 +262,14 @@ impl Meter {
         Ok(())
     }
 
+    /// # Errors
+    /// When ebur128 cannot read its window
     pub fn momentary(&self) -> Result<f64, ebur128::Error> {
         self.inner.loudness_momentary()
     }
 
+    /// # Errors
+    /// When ebur128 cannot read its window
     pub fn short_term(&self) -> Result<f64, ebur128::Error> {
         self.inner.loudness_shortterm()
     }
@@ -337,12 +341,12 @@ impl Reading {
 
 #[derive(Serialize)]
 pub struct Loudness {
-    pub analyzer: &'static str,
+    pub(crate) analyzer: &'static str,
     pub integrated_lufs: Reading,
     pub range_lu: Reading,
     pub sample_peak_dbfs: Reading,
     pub true_peak_dbtp: Reading,
-    pub true_peak_analyzer: String,
-    pub gating_histogram: Histogram,
-    pub short_term_histogram: Histogram,
+    pub(crate) true_peak_analyzer: String,
+    pub(crate) gating_histogram: Histogram,
+    pub(crate) short_term_histogram: Histogram,
 }

@@ -217,8 +217,7 @@ fn try_compare_member(
     let mut ours_lines = ours.lines();
     let ours_exit = ours_lines.next().unwrap_or_default().trim().to_owned();
     let reproducible = ours_lines.next().unwrap_or_default().trim().to_owned();
-    let manifest: Value = serde_json::from_slice(&fs::read(host_job.join("ours/manifest.json"))?)
-        .unwrap_or(Value::Null);
+    let manifest = read_manifest(&host_job.join("ours/manifest.json"))?;
     let ours_errors = fs::read_to_string(host_job.join("ours.err")).unwrap_or_default();
 
     let etherloom = exec(
@@ -251,6 +250,15 @@ fn try_compare_member(
         "etherloom_seconds": etherloom_seconds,
         "difference": difference,
     }))
+}
+
+// Exits 70 and 75 write no manifest, so its absence is a row, not a failed comparison
+pub(crate) fn read_manifest(path: &Path) -> Result<Value, Box<dyn Error + Send + Sync>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn exec(script: &str, args: &[&str]) -> Result<String, Box<dyn Error + Send + Sync>> {
@@ -416,6 +424,24 @@ fn verdict(result: &Value) -> &'static str {
     clippy::indexing_slicing,
     reason = "serde_json's Value index yields Null for a missing key and never panics"
 )]
+fn ours_outcome(result: &Value) -> String {
+    let refusal = &result["probe"]["refusal"];
+    if !refusal.is_null() {
+        return format!("refused {} ({})", refusal["code"], refusal["detail"]);
+    }
+    if result["base"].is_null() {
+        return format!("exited {} without a base", result["ours_exit"]);
+    }
+    format!(
+        "{} {}",
+        result["base"]["filter"], result["base"]["warnings"]
+    )
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "serde_json's Value index yields Null for a missing key and never panics"
+)]
 fn summarize(rows: &[Value]) {
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     let mut ours_seconds = 0.0;
@@ -439,11 +465,10 @@ fn summarize(rows: &[Value]) {
         }
         if verdict != "identical" || reproducible != "reproducible" {
             eprintln!(
-                "  {verdict} ({reproducible}): {} / {}\n    ours {} {}\n    etherloom {}\n    difference {}",
+                "  {verdict} ({reproducible}): {} / {}\n    ours {}\n    etherloom {}\n    difference {}",
                 row["group"],
                 row["member"],
-                result["base"]["filter"],
-                result["base"]["warnings"],
+                ours_outcome(result),
                 result["etherloom_filter"],
                 result["difference"],
             );

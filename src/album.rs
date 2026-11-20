@@ -31,7 +31,7 @@ pub struct TrackLoudness {
 
 #[derive(Serialize)]
 pub struct Album {
-    pub tracks: usize,
+    pub(crate) tracks: usize,
     pub integrated_lufs: Reading,
     pub range_lu: Reading,
     pub sample_peak_dbfs: Reading,
@@ -79,10 +79,8 @@ struct ManifestMeasurements {
     loudness: TrackLoudness,
 }
 
-#[expect(
-    clippy::missing_errors_doc,
-    reason = "Prototype; step 4 narrows the public surface"
-)]
+/// # Errors
+/// When the manifest cannot be read or carries no stored loudness
 pub fn read_manifest(path: &Path) -> io::Result<TrackLoudness> {
     let manifest: Manifest = serde_json::from_slice(&std::fs::read(path)?)?;
     Ok(manifest.measurements.loudness)
