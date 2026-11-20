@@ -35,6 +35,7 @@ const MAX_BYTES: u64 = 4 << 30;
 const STOPPED_BY_FRAME_LIMIT: &str = "frame limit";
 const STOPPED_BY_BUDGET: &str = "decode budget";
 const STOPPED_BY_EOF: &str = "io: UnexpectedEof";
+const STOPPED_BY_NON_FINITE: &str = "non-finite float sample";
 
 const LOSSY_CODECS: &[AudioCodecId] = &[
     CODEC_ID_AAC,
@@ -225,20 +226,72 @@ fn thread_cpu_seconds() -> f64 {
     seconds
 }
 
+#[derive(Default)]
+struct Scratch {
+    ints: Vec<i32>,
+    floats: Vec<f64>,
+    singles: Vec<f32>,
+    bytes: Vec<u8>,
+    peak: f64,
+    non_finite: bool,
+}
+
+impl Scratch {
+    fn read(&mut self, buffer: &GenericAudioBufferRef<'_>) -> &'static str {
+        self.bytes.clear();
+        match buffer {
+            GenericAudioBufferRef::F32(_) => {
+                buffer.copy_to_vec_interleaved(&mut self.singles);
+                for sample in &self.singles {
+                    self.bytes.extend_from_slice(&sample.to_le_bytes());
+                    self.peak = self.peak.max(f64::from(sample.abs()));
+                    self.non_finite |= !sample.is_finite();
+                }
+                "f32"
+            }
+            GenericAudioBufferRef::F64(_) => {
+                buffer.copy_to_vec_interleaved(&mut self.floats);
+                for sample in &self.floats {
+                    self.bytes.extend_from_slice(&sample.to_le_bytes());
+                    self.peak = self.peak.max(sample.abs());
+                    self.non_finite |= !sample.is_finite();
+                }
+                "f64"
+            }
+            GenericAudioBufferRef::U8(_)
+            | GenericAudioBufferRef::U16(_)
+            | GenericAudioBufferRef::U24(_)
+            | GenericAudioBufferRef::U32(_)
+            | GenericAudioBufferRef::S8(_)
+            | GenericAudioBufferRef::S16(_)
+            | GenericAudioBufferRef::S24(_)
+            | GenericAudioBufferRef::S32(_) => {
+                buffer.copy_to_vec_interleaved(&mut self.ints);
+                for sample in &self.ints {
+                    self.bytes.extend_from_slice(&sample.to_le_bytes());
+                    self.peak = self.peak.max(f64::from(*sample).abs() / 2_147_483_648.0);
+                }
+                "int"
+            }
+        }
+    }
+}
+
 fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result<()> {
     let Some(mut source) = open(path, report)? else {
         return Ok(());
     };
+    // Rate, channels and depth are fixed when the decoder opens, so a file they refuse is never decoded
+    if let Some(refused) = format_refusal(report) {
+        report.refusal = Some(refused);
+        return Ok(());
+    }
     let codec = source.params.codec;
     let rate = source.params.sample_rate.unwrap_or(MAX_SAMPLE_RATE);
     let frame_limit = u64::from(rate) * MAX_SECONDS;
     let started_cpu = thread_cpu_seconds();
     let mut hasher = Sha256::new();
-    let mut ints: Vec<i32> = Vec::new();
-    let mut floats: Vec<f64> = Vec::new();
-    let mut singles: Vec<f32> = Vec::new();
-    let mut bytes: Vec<u8> = Vec::new();
-    let mut peak = 0.0_f64;
+    let mut scratch = Scratch::default();
 
     loop {
         crate::cancel::check()?;
@@ -254,41 +307,13 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
         report.sample_rate = Some(buffer.spec().rate());
         report.channels = Some(channels);
         report.decoded_frames += u64::try_from(buffer.frames()).unwrap_or(u64::MAX);
-        bytes.clear();
-        match buffer {
-            GenericAudioBufferRef::F32(_) => {
-                report.sample_format = Some("f32");
-                buffer.copy_to_vec_interleaved(&mut singles);
-                for sample in &singles {
-                    bytes.extend_from_slice(&sample.to_le_bytes());
-                    peak = peak.max(f64::from(sample.abs()));
-                }
-            }
-            GenericAudioBufferRef::F64(_) => {
-                report.sample_format = Some("f64");
-                buffer.copy_to_vec_interleaved(&mut floats);
-                for sample in &floats {
-                    bytes.extend_from_slice(&sample.to_le_bytes());
-                    peak = peak.max(sample.abs());
-                }
-            }
-            GenericAudioBufferRef::U8(_)
-            | GenericAudioBufferRef::U16(_)
-            | GenericAudioBufferRef::U24(_)
-            | GenericAudioBufferRef::U32(_)
-            | GenericAudioBufferRef::S8(_)
-            | GenericAudioBufferRef::S16(_)
-            | GenericAudioBufferRef::S24(_)
-            | GenericAudioBufferRef::S32(_) => {
-                report.sample_format = Some("int");
-                buffer.copy_to_vec_interleaved(&mut ints);
-                for sample in &ints {
-                    bytes.extend_from_slice(&sample.to_le_bytes());
-                    peak = peak.max(f64::from(*sample).abs() / 2_147_483_648.0);
-                }
-            }
+        report.sample_format = Some(scratch.read(&buffer));
+        hasher.update(&scratch.bytes);
+        // An infinite peak turns the base's gain into `-inf dB`, and a NaN passes every peak check into the base
+        if scratch.non_finite {
+            report.stopped_by = Some(STOPPED_BY_NON_FINITE.to_owned());
+            break;
         }
-        hasher.update(&bytes);
         if report.decoded_frames > frame_limit {
             report.stopped_by = Some(STOPPED_BY_FRAME_LIMIT.to_owned());
             break;
@@ -319,8 +344,9 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
             .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
             .collect(),
     );
-    if report.decoded_frames > 0 {
-        report.peak_dbfs = Some(20.0 * peak.log10());
+    // Digital silence has no peak; its `-inf` would serialize as a bare `null`
+    if scratch.peak > 0.0 {
+        report.peak_dbfs = Some(20.0 * scratch.peak.log10());
     }
     if report.container == Some("flac") {
         report.trailing_bytes = flac_frames_offset(path)?
@@ -427,8 +453,7 @@ fn tolerated_tail(report: &Report) -> Option<u64> {
     tolerated.then_some(missing)
 }
 
-fn refusal(report: &Report) -> Option<Notice> {
-    let tolerated_tail = tolerated_tail(report).is_some();
+fn format_refusal(report: &Report) -> Option<Notice> {
     if let Some(channels) = report.channels
         && channels > MAX_CHANNELS
     {
@@ -442,11 +467,20 @@ fn refusal(report: &Report) -> Option<Notice> {
             return Some(notice("sample_rate_too_high", format!("{rate} Hz")));
         }
     }
-    if report.sample_format == Some("int")
+    if report.sample_format != Some("f32")
+        && report.sample_format != Some("f64")
         && let Some(bits) = report.bits_per_sample
         && bits < MIN_BITS
     {
         return Some(notice("bit_depth_too_low", format!("{bits} bits")));
+    }
+    None
+}
+
+fn refusal(report: &Report) -> Option<Notice> {
+    let tolerated_tail = tolerated_tail(report).is_some();
+    if let Some(refused) = format_refusal(report) {
+        return Some(refused);
     }
     if let Some(stopped_by) = &report.stopped_by
         && !tolerated_tail

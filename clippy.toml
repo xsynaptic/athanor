@@ -7,10 +7,10 @@ allow-unwrap-in-tests = true
 excessive-nesting-threshold = 4
 
 disallowed-methods = [
-    { path = "std::env::var", reason = "etherloom clears the environment; inputs come from arguments and the policy file" },
-    { path = "std::env::var_os", reason = "etherloom clears the environment; inputs come from arguments and the policy file" },
-    { path = "std::env::vars", reason = "etherloom clears the environment; inputs come from arguments and the policy file" },
-    { path = "std::env::vars_os", reason = "etherloom clears the environment; inputs come from arguments and the policy file" },
+    { path = "std::env::var", reason = "etherloom clears the environment; inputs come from arguments" },
+    { path = "std::env::var_os", reason = "etherloom clears the environment; inputs come from arguments" },
+    { path = "std::env::vars", reason = "etherloom clears the environment; inputs come from arguments" },
+    { path = "std::env::vars_os", reason = "etherloom clears the environment; inputs come from arguments" },
     { path = "std::fs::File::create", reason = "Outputs are committed through the write-then-rename helper" },
     { path = "std::fs::write", reason = "Outputs are committed through the write-then-rename helper" },
     { path = "std::io::stdout", reason = "Progress events are stdout's one writer" },

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use fixture_gen::{Kind, Samples};
+use fixture_gen::{Kind, Samples, Signal};
 use media_ingest::policy;
 
 // CAF writes 0 for ALAC and MP4 nothing, so each container must agree with what was encoded
@@ -105,4 +105,40 @@ fn a_short_tail_passes_only_on_a_whole_frame_with_its_md5_unset() {
         checked += 1;
     }
     assert_eq!(checked, 3);
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Probe reads a path, so the in-memory fixture goes to a scratch file"
+)]
+fn probe_bytes(name: &str, bytes: &[u8]) -> media_ingest::probe::Report {
+    let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("probe-bytes");
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    media_ingest::probe::probe(&path, &policy::DEFAULT).unwrap()
+}
+
+#[test]
+fn a_rate_the_header_rules_out_is_refused_without_a_decode() {
+    let signal = Signal::sine(22_050, 22_050, &[997.0, 1499.0], -3.0);
+    let report = probe_bytes("low-rate.wav", &fixture_gen::wav_s16(&signal).unwrap());
+    assert_eq!(
+        report.refusal.map(|notice| notice.code),
+        Some("sample_rate_too_low")
+    );
+    assert_eq!(report.decoded_frames, 0);
+}
+
+// A plain WAV ends on its sample data, so the last four bytes are the last f32 sample
+#[test]
+fn a_non_finite_float_sample_is_refused_as_corrupt() {
+    for (name, sample) in [("nan.wav", f32::NAN), ("infinite.wav", f32::INFINITY)] {
+        let mut bytes = fixture_gen::build("wav-f32.wav").unwrap().bytes;
+        let end = bytes.len();
+        bytes[end - 4..].copy_from_slice(&sample.to_le_bytes());
+        let refusal = probe_bytes(name, &bytes).refusal.unwrap();
+        assert_eq!(refusal.code, "corrupt", "{name}");
+        assert_eq!(refusal.detail, "non-finite float sample", "{name}");
+    }
 }
