@@ -84,7 +84,14 @@ pub fn make(
     // Integer audio at the base rate cannot exceed full scale; a resample's ringing or a float source can
     let mut peak_dbfs = None;
     if resample {
-        let peak = resampled_peak(source, input, rate, channels, &filters)?;
+        let peak = resampled_peak(
+            source,
+            report.decoded_frames,
+            input,
+            rate,
+            channels,
+            &filters,
+        )?;
         base.resampled_peak_dbfs = Some(peak);
         peak_dbfs = Some(peak);
     } else if matches!(input, Input::Float) {
@@ -133,7 +140,7 @@ pub fn make(
     run_piped(
         FFMPEG,
         &args,
-        |stdin| feed(source, input, stdin),
+        |stdin| feed(source, input, report.decoded_frames, stdin),
         |stdout| io::copy(stdout, &mut io::sink()),
     )?;
     fs::rename(&partial, output)?;
@@ -193,6 +200,7 @@ fn encode_args(policy: &BasePolicy, output: &Path) -> Vec<String> {
 // A second decode costs less than a temp file of resampled f64, which an 8 h upload would run to 20 GB
 fn resampled_peak(
     source: &Path,
+    frames: u64,
     input: Input,
     rate: u32,
     channels: usize,
@@ -203,7 +211,7 @@ fn resampled_peak(
     let (peak, _) = run_piped(
         FFMPEG,
         &args,
-        |stdin| feed(source, input, stdin),
+        |stdin| feed(source, input, frames, stdin),
         |stdout| {
             let mut reader = BufReader::with_capacity(1 << 20, stdout);
             let mut sample = [0_u8; 8];
@@ -221,14 +229,22 @@ fn resampled_peak(
     Ok(20.0 * peak.log10())
 }
 
-fn feed(source: &Path, input: Input, out: &mut dyn Write) -> io::Result<()> {
+// Stops at probe's count, so a short tail probe accepted never reaches the end-of-stream error behind it
+fn feed(source: &Path, input: Input, frames: u64, out: &mut dyn Write) -> io::Result<()> {
     let Some(mut decoded) = probe::open(source, &mut Report::default())? else {
         return Err(io::Error::other("source no longer opens"));
     };
     let mut ints: Vec<i32> = Vec::new();
     let mut floats: Vec<f64> = Vec::new();
     let mut bytes: Vec<u8> = Vec::new();
-    while let Some(buffer) = decoded.next_buffer().map_err(io::Error::other)? {
+    let mut fed = 0_u64;
+    while fed < frames {
+        let Some(buffer) = decoded.next_buffer().map_err(io::Error::other)? else {
+            return Err(io::Error::other(format!(
+                "source ended at {fed} of {frames} frames"
+            )));
+        };
+        fed += u64::try_from(buffer.frames()).unwrap_or(u64::MAX);
         bytes.clear();
         match input {
             Input::Int => {

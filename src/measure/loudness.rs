@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use ebur128::{EbuR128, Mode};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 const BINS: usize = 1000;
 const LOWEST_LUFS: f64 = -70.0;
@@ -16,7 +16,7 @@ pub struct Histogram {
     counts: Box<[u64; BINS]>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct SparseHistogram {
     lowest_lufs: f64,
     bin_lu: f64,
@@ -37,6 +37,27 @@ impl Serialize for Histogram {
                 .collect(),
         }
         .serialize(serializer)
+    }
+}
+
+// Stored histograms come back from etherloom, so a layout other than the crate's is refused rather than rebinned
+impl<'de> Deserialize<'de> for Histogram {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let sparse = SparseHistogram::deserialize(deserializer)?;
+        let same_layout = sparse.lowest_lufs == LOWEST_LUFS && sparse.bin_lu == BIN_LU;
+        if !same_layout {
+            return Err(serde::de::Error::custom("histogram layout differs"));
+        }
+        let mut histogram = Self::default();
+        for (bin, count) in sparse.bins {
+            let Some(slot) = histogram.counts.get_mut(bin) else {
+                return Err(serde::de::Error::custom(format!(
+                    "histogram bin {bin} out of range"
+                )));
+            };
+            *slot += count;
+        }
+        Ok(histogram)
     }
 }
 

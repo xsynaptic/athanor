@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::Instant;
 
@@ -34,6 +34,7 @@ const MAX_SECONDS: u64 = 8 * 3600;
 const MAX_BYTES: u64 = 4 << 30;
 const STOPPED_BY_FRAME_LIMIT: &str = "frame limit";
 const STOPPED_BY_BUDGET: &str = "decode budget";
+const STOPPED_BY_EOF: &str = "io: UnexpectedEof";
 
 const LOSSY_CODECS: &[AudioCodecId] = &[
     CODEC_ID_AAC,
@@ -77,6 +78,8 @@ pub struct Report {
     pub md5: &'static str,
     pub pcm_sha256: Option<String>,
     pub stopped_by: Option<String>,
+    // Bytes past the last whole FLAC frame; a cut frame leaves some, a clean short tail none
+    pub trailing_bytes: Option<u64>,
     pub peak_dbfs: Option<f64>,
     pub refusal: Option<Notice>,
     pub warnings: Vec<Notice>,
@@ -130,6 +133,7 @@ pub(crate) struct Source {
     decoder: Box<dyn AudioDecoder>,
     track_id: u32,
     pub(crate) params: AudioCodecParameters,
+    packet_bytes: u64,
 }
 
 impl Source {
@@ -141,6 +145,7 @@ impl Source {
             if packet.track_id != self.track_id {
                 continue;
             }
+            self.packet_bytes += u64::try_from(packet.data.len()).unwrap_or(u64::MAX);
             return self.decoder.decode(&packet).map(Some);
         }
     }
@@ -208,6 +213,7 @@ pub(crate) fn open(path: &Path, report: &mut Report) -> io::Result<Option<Source
         decoder,
         track_id,
         params,
+        packet_bytes: 0,
     }))
 }
 
@@ -317,7 +323,49 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
     if report.decoded_frames > 0 {
         report.peak_dbfs = Some(20.0 * peak.log10());
     }
+    if report.container == Some("flac") {
+        report.trailing_bytes = flac_frames_offset(path)?
+            .map(|offset| report.bytes.saturating_sub(offset + source.packet_bytes));
+    }
     Ok(())
+}
+
+// Symphonia keeps the first frame's offset private, so the metadata blocks are walked here; `None` when the walk fails
+fn flac_frames_offset(path: &Path) -> io::Result<Option<u64>> {
+    let mut file = BufReader::new(File::open(path)?);
+    let mut offset = 0_u64;
+    let mut head = [0_u8; 10];
+    loop {
+        file.seek(SeekFrom::Start(offset))?;
+        if file.read_exact(&mut head).is_err() {
+            return Ok(None);
+        }
+        if head.starts_with(b"fLaC") {
+            break;
+        }
+        if !head.starts_with(b"ID3") {
+            return Ok(None);
+        }
+        let [.., flags, size_0, size_1, size_2, size_3] = head;
+        let size = [size_0, size_1, size_2, size_3]
+            .iter()
+            .fold(0_u64, |size, byte| (size << 7) | u64::from(byte & 0x7f));
+        let footer = if flags & 0x10 == 0 { 0 } else { 10 };
+        offset += 10 + size + footer;
+    }
+    offset += 4;
+    let mut block = [0_u8; 4];
+    loop {
+        file.seek(SeekFrom::Start(offset))?;
+        if file.read_exact(&mut block).is_err() {
+            return Ok(None);
+        }
+        let [flags, length @ ..] = block;
+        offset += 4 + u64::from(u32::from_be_bytes([0, length[0], length[1], length[2]]));
+        if flags & 0x80 != 0 {
+            return Ok(Some(offset));
+        }
+    }
 }
 
 fn describe(error: &DecodeError) -> String {
@@ -351,9 +399,37 @@ fn classify(report: &mut Report) {
             .warnings
             .push(notice("checksum_absent", "FLAC MD5 unset"));
     }
+    if let Some(missing) = tolerated_tail(report) {
+        report.warnings.push(notice(
+            "truncated_tail",
+            format!(
+                "{missing} of {} frames missing",
+                report.decoded_frames + missing
+            ),
+        ));
+    }
+}
+
+// Unfinalized libFLAC encodes claim more samples than they hold yet end on a whole frame, with no MD5 to contradict them
+fn tolerated_tail(report: &Report) -> Option<u64> {
+    let rate = u64::from(report.sample_rate?);
+    let missing = report.claimed_frames?.checked_sub(report.decoded_frames)?;
+    let ends_at_eof = report
+        .stopped_by
+        .as_deref()
+        .is_some_and(|stopped_by| stopped_by.starts_with(STOPPED_BY_EOF));
+    let tolerated = report.container == Some("flac")
+        && report.md5 == "absent"
+        && ends_at_eof
+        && report.trailing_bytes == Some(0)
+        && missing > 0
+        && missing < rate
+        && report.decoded_frames > 0;
+    tolerated.then_some(missing)
 }
 
 fn refusal(report: &Report) -> Option<Notice> {
+    let tolerated_tail = tolerated_tail(report).is_some();
     if let Some(channels) = report.channels
         && channels > MAX_CHANNELS
     {
@@ -373,7 +449,9 @@ fn refusal(report: &Report) -> Option<Notice> {
     {
         return Some(notice("bit_depth_too_low", format!("{bits} bits")));
     }
-    if let Some(stopped_by) = &report.stopped_by {
+    if let Some(stopped_by) = &report.stopped_by
+        && !tolerated_tail
+    {
         if stopped_by == STOPPED_BY_FRAME_LIMIT {
             return Some(notice("too_long", format!("over {MAX_SECONDS} s")));
         }
@@ -386,7 +464,7 @@ fn refusal(report: &Report) -> Option<Notice> {
                 ),
             ));
         }
-        if stopped_by.starts_with("io: UnexpectedEof") {
+        if stopped_by.starts_with(STOPPED_BY_EOF) {
             return Some(notice("truncated", stopped_by.clone()));
         }
         return Some(notice("corrupt", stopped_by.clone()));
@@ -397,6 +475,7 @@ fn refusal(report: &Report) -> Option<Notice> {
     }
     if let Some(claimed) = report.claimed_frames
         && report.decoded_frames < claimed
+        && !tolerated_tail
     {
         let detail = format!("decoded {} of {claimed} frames", report.decoded_frames);
         if report.md5 == "n/a" {

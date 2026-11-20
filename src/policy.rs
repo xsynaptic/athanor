@@ -26,6 +26,11 @@ pub const DEFAULT: Policy = Policy {
         max_seconds: 1800.0,
         bpm_fold_low: 80.0,
     },
+    derive: DerivePolicy {
+        mp3_bitrate_kbps: 320,
+        mp3_quality: 3,
+        cover_max_bytes: 8 << 20,
+    },
 };
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -34,6 +39,7 @@ pub struct Policy {
     pub stream: StreamPolicy,
     pub decode_budget: DecodeBudget,
     pub analyzers: AnalyzerPolicy,
+    pub derive: DerivePolicy,
 }
 
 // ffmpeg's soxr wrapper exposes no phase option, so the resample is always soxr's linear phase
@@ -79,4 +85,12 @@ impl DecodeBudget {
 pub struct AnalyzerPolicy {
     pub max_seconds: f64,
     pub bpm_fold_low: f64,
+}
+
+// LAME's own default quality, which etherloom's ffmpeg leaves unset; a FLAC metadata block holds under 16 MiB, so the cover cap sits well inside it
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct DerivePolicy {
+    pub mp3_bitrate_kbps: u32,
+    pub mp3_quality: u32,
+    pub cover_max_bytes: u64,
 }

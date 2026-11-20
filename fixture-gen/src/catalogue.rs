@@ -2,7 +2,7 @@ use crate::Error;
 use crate::aiff::{self, Container as AiffContainer};
 use crate::alac::{self, Encoding};
 use crate::caf;
-use crate::flac::{self, TotalFrames};
+use crate::flac::{self, Md5, TotalFrames};
 use crate::id3;
 use crate::mp4;
 use crate::pcm::Pcm;
@@ -12,6 +12,8 @@ use crate::wav::{self, Header};
 // Clears the roughly 10 s minimum probe enforces
 const SECONDS: f64 = 10.5;
 const CLAIMED_SECONDS: f64 = 10.0 * 60.0 * 60.0;
+// Under a second, as the vault's unfinalized encodes fall short
+const SHORT_TAIL_FRAMES: usize = 2_000;
 const STEREO_FREQUENCIES: [f64; 2] = [997.0, 1499.0];
 const PEAK_DBFS: f64 = -3.0;
 
@@ -26,8 +28,15 @@ pub struct Fixture {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Valid,
-    LyingHeader { claimed_frames: usize },
+    LyingHeader {
+        claimed_frames: usize,
+    },
     Truncated,
+    // STREAMINFO claims more than the stream holds; `accepted` when probe lets it pass with a warning
+    ShortTail {
+        claimed_frames: usize,
+        accepted: bool,
+    },
     // Refused by design while Symphonia reads only RIFF
     Rf64,
 }
@@ -65,6 +74,15 @@ enum Alteration {
     ClaimedLength,
     // Cuts the file at half its length, mid data chunk or mid frame
     Truncate,
+    ShortTail(Tail),
+}
+
+#[derive(Clone, Copy)]
+enum Tail {
+    WholeFrame,
+    // One byte off the end breaks the last frame's CRC, so the demuxer drops it
+    CutFrame,
+    Md5Set,
 }
 
 #[derive(Clone, Copy)]
@@ -162,6 +180,18 @@ const SPECS: &[Spec] = &[
         spec("flac-truncated.flac", Container::Flac, S16),
         Alteration::Truncate,
     ),
+    altered(
+        spec("flac-short-tail.flac", Container::Flac, S16),
+        Alteration::ShortTail(Tail::WholeFrame),
+    ),
+    altered(
+        spec("flac-short-tail-cut-frame.flac", Container::Flac, S16),
+        Alteration::ShortTail(Tail::CutFrame),
+    ),
+    altered(
+        spec("flac-short-tail-md5.flac", Container::Flac, S16),
+        Alteration::ShortTail(Tail::Md5Set),
+    ),
     spec("alac-s16.m4a", Container::M4a(Encoding::Compressed), S16),
     spec("alac-s24.m4a", Container::M4a(Encoding::Verbatim), S24),
     spec("caf-s16.caf", Container::CafLpcm, S16),
@@ -198,8 +228,10 @@ pub fn build(name: &str) -> Result<Fixture, Error> {
 
 impl Spec {
     fn build(&self) -> Result<Fixture, Error> {
-        if matches!(self.alteration, Alteration::ClaimedLength)
-            && !matches!(self.container, Container::Flac)
+        if matches!(
+            self.alteration,
+            Alteration::ClaimedLength | Alteration::ShortTail(_)
+        ) && !matches!(self.container, Container::Flac)
         {
             return Err("only FLAC fixtures can claim a false length".into());
         }
@@ -212,11 +244,22 @@ impl Spec {
             Container::Flac => {
                 let total_frames = match self.alteration {
                     Alteration::ClaimedLength => TotalFrames::Claimed(self.claimed_frames()),
+                    Alteration::ShortTail(_) => {
+                        TotalFrames::Claimed(pcm.frames() + SHORT_TAIL_FRAMES)
+                    }
                     Alteration::None | Alteration::Id3v2Prefix | Alteration::Truncate => {
                         TotalFrames::Actual
                     }
                 };
-                flac::flac(&pcm, total_frames)?
+                let md5 = match self.alteration {
+                    Alteration::ShortTail(Tail::WholeFrame | Tail::CutFrame) => Md5::Unset,
+                    Alteration::ShortTail(Tail::Md5Set)
+                    | Alteration::None
+                    | Alteration::Id3v2Prefix
+                    | Alteration::ClaimedLength
+                    | Alteration::Truncate => Md5::Set,
+                };
+                flac::flac(&pcm, total_frames, md5)?
             }
             Container::M4a(encoding) => mp4::m4a(&pcm, &alac::alac(&pcm, encoding)?)?,
             Container::CafLpcm => caf::caf_lpcm(&pcm)?,
@@ -225,12 +268,15 @@ impl Spec {
 
         match self.alteration {
             Alteration::Truncate => bytes.truncate(bytes.len() / 2),
+            Alteration::ShortTail(Tail::CutFrame) => bytes.truncate(bytes.len() - 1),
             Alteration::Id3v2Prefix => {
                 let mut prefixed = id3::id3v2_tag("media-ingest fixture")?;
                 prefixed.append(&mut bytes);
                 bytes = prefixed;
             }
-            Alteration::None | Alteration::ClaimedLength => {}
+            Alteration::None
+            | Alteration::ClaimedLength
+            | Alteration::ShortTail(Tail::WholeFrame | Tail::Md5Set) => {}
         }
 
         Ok(Fixture {
@@ -243,6 +289,10 @@ impl Spec {
 
     fn kind(&self) -> Kind {
         match (self.container, self.alteration) {
+            (_, Alteration::ShortTail(tail)) => Kind::ShortTail {
+                claimed_frames: seconds_to_frames(self.sample_rate, SECONDS) + SHORT_TAIL_FRAMES,
+                accepted: matches!(tail, Tail::WholeFrame),
+            },
             (Container::Rf64, _) => Kind::Rf64,
             (_, Alteration::ClaimedLength) => Kind::LyingHeader {
                 claimed_frames: self.claimed_frames(),

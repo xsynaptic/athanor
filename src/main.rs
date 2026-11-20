@@ -22,6 +22,18 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    // Ingest manifests of the release's tracks, in any order
+    Album {
+        #[arg(required = true)]
+        manifests: Vec<PathBuf>,
+    },
+    Derive {
+        base: PathBuf,
+        #[arg(long)]
+        job: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 #[expect(
@@ -40,6 +52,8 @@ fn main() -> ExitCode {
             media_ingest::probe::probe(path, &policy::DEFAULT).map(|report| (json!(report), true))
         }
         Command::Ingest { path, out } => ingest(path, out),
+        Command::Album { manifests } => album(manifests),
+        Command::Derive { base, job, out } => derive(base, job, out),
     };
     match result {
         Ok((output, accepted)) => {
@@ -77,4 +91,18 @@ fn ingest(path: &Path, out: &Path) -> std::io::Result<(serde_json::Value, bool)>
         json!({ "probe": report, "base": base, "measurements": measurements?, "stream": stream? }),
         true,
     ))
+}
+
+fn album(manifests: &[PathBuf]) -> std::io::Result<(serde_json::Value, bool)> {
+    let tracks = manifests
+        .iter()
+        .map(|path| media_ingest::album::read_manifest(path))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    Ok((json!(media_ingest::album::album(&tracks)), true))
+}
+
+fn derive(base: &Path, job: &Path, out: &Path) -> std::io::Result<(serde_json::Value, bool)> {
+    let job: media_ingest::derive::Job = serde_json::from_slice(&std::fs::read(job)?)?;
+    let derived = media_ingest::derive::derive(base, &job, out, &policy::DEFAULT.derive)?;
+    Ok((json!(derived), true))
 }

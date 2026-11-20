@@ -9,6 +9,10 @@ targets = [
 # The tool parses untrusted input, so an unsound transitive dependency matters as much as a direct one
 unsound = "all"
 yanked = "deny"
+ignore = [
+    # Unmaintained, not unsound; lofty's compile-time macro, with no code in the binary
+    { id = "RUSTSEC-2024-0436", reason = "paste is a proc macro lofty expands at build time" },
+]
 
 [licenses]
 allow = ["Apache-2.0", "MIT", "MPL-2.0"]
@@ -46,6 +50,7 @@ exact = true
 [bans.build]
 allow-build-scripts = [
     { crate = "assert_cmd" },
+    { crate = "crc32fast" },
     { crate = "ebur128" },
     { crate = "flacenc" },
     { crate = "generic-array" },
@@ -53,6 +58,7 @@ allow-build-scripts = [
     { crate = "heapless" },
     { crate = "libc" },
     { crate = "num-traits" },
+    { crate = "paste" },
     { crate = "proc-macro2" },
     { crate = "quote" },
     { crate = "ref-cast" },

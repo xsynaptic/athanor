@@ -13,7 +13,14 @@ pub(crate) enum TotalFrames {
     Claimed(usize),
 }
 
-pub(crate) fn flac(pcm: &Pcm, total_frames: TotalFrames) -> Result<Vec<u8>, Error> {
+#[derive(Clone, Copy)]
+pub(crate) enum Md5 {
+    Set,
+    // As an unfinalized libFLAC encode leaves it
+    Unset,
+}
+
+pub(crate) fn flac(pcm: &Pcm, total_frames: TotalFrames, md5: Md5) -> Result<Vec<u8>, Error> {
     let Samples::Int { bits, values } = &pcm.samples else {
         return Err("FLAC stores integer samples only".into());
     };
@@ -34,6 +41,9 @@ pub(crate) fn flac(pcm: &Pcm, total_frames: TotalFrames) -> Result<Vec<u8>, Erro
         .set_block_sizes(config.block_size, config.block_size)?;
     if let TotalFrames::Claimed(frames) = total_frames {
         stream.stream_info_mut().set_total_samples(frames);
+    }
+    if let Md5::Unset = md5 {
+        stream.stream_info_mut().set_md5_digest(&[0; 16]);
     }
 
     let mut sink = ByteSink::new();
