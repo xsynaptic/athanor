@@ -20,7 +20,7 @@ use symphonia::core::audio::Channels;
 
 use crate::caller;
 use crate::measure::loudness::Reading;
-use crate::output::OutputFile;
+use crate::output::{self, OutputFile};
 use crate::policy::DerivePolicy;
 use crate::probe::{self, Report};
 use crate::subprocess::run_piped;
@@ -33,6 +33,8 @@ const JPEG_MAGIC: &[u8] = &[0xff, 0xd8, 0xff];
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Job {
+    // As the ingest manifest reports it, so a wrong or damaged object never becomes a download
+    pub(crate) base_sha256: String,
     pub(crate) tags: Tags,
     pub(crate) track_loudness: Loudness,
     pub(crate) album_loudness: Option<Loudness>,
@@ -106,7 +108,14 @@ pub(crate) fn derive(
     policy: &DerivePolicy,
 ) -> io::Result<Derived> {
     let started = Instant::now();
-    caller::open(base)?;
+    let (_, base_sha256) = output::hash(&mut caller::open(base)?)?;
+    if base_sha256 != job.base_sha256 {
+        return Err(caller::error(format!(
+            "{}: sha256 {base_sha256}, the job expects {}",
+            base.display(),
+            job.base_sha256
+        )));
+    }
     let cover = job
         .cover
         .as_ref()

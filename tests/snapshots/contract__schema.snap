@@ -2216,6 +2216,9 @@ expression: printed
           }
         ]
       },
+      "base_sha256": {
+        "type": "string"
+      },
       "cover": {
         "anyOf": [
           {
@@ -2235,6 +2238,7 @@ expression: printed
     },
     "additionalProperties": false,
     "required": [
+      "base_sha256",
       "tags",
       "track_loudness"
     ],

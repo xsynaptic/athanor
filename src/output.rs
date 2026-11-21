@@ -17,24 +17,28 @@ pub(crate) struct OutputFile {
 
 impl OutputFile {
     pub(crate) fn read(out: &Path, name: &'static str) -> io::Result<Self> {
-        let mut file = File::open(out.join(name))?;
-        let mut hasher = Sha256::new();
-        let mut chunk = vec![0_u8; 1 << 20];
-        let mut bytes = 0_u64;
-        loop {
-            let read = file.read(&mut chunk)?;
-            if read == 0 {
-                break;
-            }
-            bytes += read as u64;
-            hasher.update(chunk.get(..read).unwrap_or_default());
-        }
+        let (bytes, sha256) = hash(&mut File::open(out.join(name))?)?;
         Ok(Self {
             name,
             bytes,
-            sha256: hex(&hasher.finalize()),
+            sha256,
         })
     }
+}
+
+pub(crate) fn hash(file: &mut File) -> io::Result<(u64, String)> {
+    let mut hasher = Sha256::new();
+    let mut chunk = vec![0_u8; 1 << 20];
+    let mut bytes = 0_u64;
+    loop {
+        let read = file.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        bytes += read as u64;
+        hasher.update(chunk.get(..read).unwrap_or_default());
+    }
+    Ok((bytes, hex(&hasher.finalize())))
 }
 
 pub(crate) fn hex(digest: &[u8]) -> String {

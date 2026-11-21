@@ -385,6 +385,7 @@ fn job(ingest: &Value, album: Option<&Value>, cover: &Path) -> Value {
         })
     };
     let job = json!({
+        "base_sha256": ingest["base"]["file"]["sha256"],
         "tags": {
             "title": "Pipeline",
             "artist": "Fixture Artist",

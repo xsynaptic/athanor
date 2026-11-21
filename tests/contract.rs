@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -5,8 +6,10 @@ use std::process::{Command, Stdio};
 
 use assert_cmd::cargo::{cargo_bin, cargo_bin_cmd};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 const MANIFEST: &str = "manifest.json";
+const DERIVE_BASE: &str = "flac-s16.flac";
 
 fn scratch(name: &str) -> PathBuf {
     let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -168,7 +171,7 @@ fn an_internal_error_exits_70_and_removes_a_stale_manifest() {
 )]
 fn derive_exits(name: &str, job: &Value, cover: Option<&[u8]>) -> i32 {
     let directory = scratch(name);
-    let base = write_fixture(&directory, "flac-s16.flac");
+    let base = write_fixture(&directory, DERIVE_BASE);
     let job_path = directory.join("job.json");
     let mut job = job.clone();
     if let Some(cover) = cover {
@@ -191,9 +194,19 @@ fn derive_exits(name: &str, job: &Value, cover: Option<&[u8]>) -> i32 {
     output.status.code().unwrap()
 }
 
+fn base_sha256() -> String {
+    Sha256::digest(fixture_gen::build(DERIVE_BASE).unwrap().bytes)
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            write!(hex, "{byte:02x}").unwrap();
+            hex
+        })
+}
+
 fn job(date: &str) -> Value {
     let reading = serde_json::json!({ "state": "absent", "reason": "digital_silence" });
     serde_json::json!({
+        "base_sha256": base_sha256(),
         "tags": { "title": "Fixture", "date": date },
         "track_loudness": { "integrated_lufs": reading, "true_peak_dbtp": reading },
         "album_loudness": null,
@@ -207,6 +220,9 @@ fn derive_caller_errors_exit_64() {
         derive_exits("unparsable-job", &serde_json::json!({ "tags": 1 }), None),
         64
     );
+    let mut other_base = job("2012-05-01");
+    other_base["base_sha256"] = Value::from("0".repeat(64));
+    assert_eq!(derive_exits("other-base", &other_base, None), 64);
     assert_eq!(derive_exits("bad-date", &job("the first of may"), None), 64);
     assert_eq!(
         derive_exits("not-a-jpeg", &job("2012-05-01"), Some(b"GIF89a")),
