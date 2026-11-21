@@ -59,6 +59,7 @@ exact = true
 # A new build script entering the graph fails until it is reviewed and listed here
 [bans.build]
 allow-build-scripts = [
+    { crate = "ahash" },
     { crate = "assert_cmd" },
     { crate = "crc32fast" },
     { crate = "ebur128" },
@@ -66,8 +67,11 @@ allow-build-scripts = [
     { crate = "generic-array" },
     { crate = "getrandom" },
     { crate = "heapless" },
+    # Dev-only through jsonschema, as are ahash, parking_lot_core, unicode-general-category and zerocopy
+    { crate = "jsonschema-value" },
     { crate = "libc" },
     { crate = "num-traits" },
+    { crate = "parking_lot_core" },
     { crate = "paste" },
     { crate = "proc-macro2" },
     { crate = "quote" },
@@ -79,6 +83,8 @@ allow-build-scripts = [
     { crate = "serde_json" },
     { crate = "signal-hook" },
     { crate = "thiserror" },
+    { crate = "unicode-general-category" },
+    { crate = "zerocopy" },
     { crate = "zmij" },
 ]
 

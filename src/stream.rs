@@ -35,7 +35,6 @@ pub(crate) struct Stream {
     pub(crate) encoder_delay: u32,
     pub(crate) valid_frames: u64,
     pub(crate) container: mp4::Facts,
-    pub(crate) edit_list_agrees: bool,
     pub(crate) decoded: Decoded,
     pub(crate) seconds: Timings,
 }
@@ -73,15 +72,7 @@ pub(crate) fn make(base: &Path, out: &Path, policy: &StreamPolicy) -> io::Result
     };
     let encoder_delay = u32::from(pre_skip);
     let rate = policy.sample_rate;
-    let edit_list_agrees = match container.edit_list.as_slice() {
-        [edit] => {
-            container.media_timescale == rate
-                && edit.media_time == i64::from(encoder_delay)
-                && u128::from(edit.segment_duration) * u128::from(rate)
-                    == u128::from(encoded.valid_frames) * u128::from(container.movie_timescale)
-        }
-        _ => false,
-    };
+    check_edit_list(&container, rate, encoder_delay, encoded.valid_frames)?;
     let decoded = measure(&output, channels, encoder_delay, encoded.valid_frames, rate)?;
     let file = OutputFile::read(out, FILE)?;
     #[expect(
@@ -103,13 +94,33 @@ pub(crate) fn make(base: &Path, out: &Path, policy: &StreamPolicy) -> io::Result
         encoder_delay,
         valid_frames: encoded.valid_frames,
         container,
-        edit_list_agrees,
         decoded,
         seconds: Timings {
             encode: encode_seconds,
             measure: started.elapsed().as_secs_f64(),
         },
     })
+}
+
+// A player trusts the edit list to cut the delay and padding, so one that disagrees with our own count fails the ingest
+fn check_edit_list(container: &mp4::Facts, rate: u32, delay: u32, valid: u64) -> io::Result<()> {
+    let [edit] = container.edit_list.as_slice() else {
+        return Err(io::Error::other(format!(
+            "stream has {} edits, not one",
+            container.edit_list.len()
+        )));
+    };
+    let agrees = container.media_timescale == rate
+        && edit.media_time == i64::from(delay)
+        && u128::from(edit.segment_duration) * u128::from(rate)
+            == u128::from(valid) * u128::from(container.movie_timescale);
+    if !agrees {
+        return Err(io::Error::other(format!(
+            "stream edit list {edit:?} at timescales {}/{} disagrees with delay {delay} and {valid} frames",
+            container.movie_timescale, container.media_timescale
+        )));
+    }
+    Ok(())
 }
 
 struct Encoded {
@@ -350,5 +361,30 @@ fn trim(
         if read == 0 {
             return Ok(seen);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts(media_time: i64, segment_duration: u64) -> mp4::Facts {
+        mp4::Facts {
+            movie_timescale: 48_000,
+            media_timescale: 48_000,
+            edit_list: vec![mp4::Edit {
+                segment_duration,
+                media_time,
+            }],
+            ..mp4::Facts::default()
+        }
+    }
+
+    #[test]
+    fn an_edit_list_off_by_one_frame_is_an_error() {
+        assert!(check_edit_list(&facts(312, 72_000), 48_000, 312, 72_000).is_ok());
+        assert!(check_edit_list(&facts(312, 72_001), 48_000, 312, 72_000).is_err());
+        assert!(check_edit_list(&facts(311, 72_000), 48_000, 312, 72_000).is_err());
+        assert!(check_edit_list(&mp4::Facts::default(), 48_000, 312, 72_000).is_err());
     }
 }

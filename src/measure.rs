@@ -1,6 +1,6 @@
 mod bands;
 pub mod loudness;
-pub mod musical;
+mod musical;
 mod peaks;
 
 use std::collections::BTreeMap;

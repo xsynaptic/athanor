@@ -1661,9 +1661,6 @@ expression: printed
           "decoded": {
             "$ref": "#/$defs/StreamDecoded"
           },
-          "edit_list_agrees": {
-            "type": "boolean"
-          },
           "encoder": {
             "type": "string"
           },
@@ -1710,7 +1707,6 @@ expression: printed
           "encoder_delay",
           "valid_frames",
           "container",
-          "edit_list_agrees",
           "decoded",
           "seconds"
         ]

@@ -1,24 +1,19 @@
 #![expect(
     clippy::disallowed_methods,
     clippy::print_stderr,
-    reason = "A dev tool that reads CARGO, runs cargo and archive tools, writes files and reports to the terminal; the shipped binary's I/O rules do not apply"
+    reason = "A dev tool that reads CARGO, runs cargo, docker and archive tools, writes files and reports to the terminal; the shipped binary's I/O rules do not apply"
 )]
 
-mod base_compare;
-mod bpm_eval;
-mod corpus;
-mod derive_compare;
 mod fixtures;
 mod local_fixtures;
-mod measure_compare;
-mod seam;
+mod test_full;
 
 use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "usage: cargo xtask <check|fix|audit|fixtures|local-fixtures|corpus <dir>|corpus-plan <dir>|base-compare <dir>|derive-compare <dir>|measure-compare <dir>|seam <release>|bpm-eval>";
+const USAGE: &str = "usage: cargo xtask <check|fix|test-full|audit|fixtures|local-fixtures>";
 
 const CHECK_STEPS: &[&[&str]] = &[
     &["fmt", "--all", "--check"],
@@ -56,21 +51,7 @@ const AUDIT_STEPS: &[&[&str]] = &[&["deny", "--locked", "check", "advisories", "
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
     let task = args.next();
-    let argument = args.next();
-    if args.next().is_some()
-        || (argument.is_some()
-            != matches!(
-                task.as_deref(),
-                Some(
-                    "corpus"
-                        | "corpus-plan"
-                        | "base-compare"
-                        | "derive-compare"
-                        | "measure-compare"
-                        | "seam"
-                )
-            ))
-    {
+    if args.next().is_some() {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     }
@@ -78,16 +59,10 @@ fn main() -> ExitCode {
     let succeeded = match task.as_deref() {
         Some("check") => run_steps(CHECK_STEPS),
         Some("fix") => run_steps(FIX_STEPS) && run_steps(CHECK_STEPS),
+        Some("test-full") => test_full::run(),
         Some("audit") => run_steps(AUDIT_STEPS),
         Some("fixtures") => fixtures::write(),
         Some("local-fixtures") => local_fixtures::cut(),
-        Some("corpus") => corpus::run(argument.as_deref().unwrap_or_default()),
-        Some("corpus-plan") => corpus::plan(argument.as_deref().unwrap_or_default()),
-        Some("base-compare") => base_compare::run(argument.as_deref().unwrap_or_default()),
-        Some("derive-compare") => derive_compare::run(argument.as_deref().unwrap_or_default()),
-        Some("measure-compare") => measure_compare::run(argument.as_deref().unwrap_or_default()),
-        Some("seam") => seam::run(argument.as_deref().unwrap_or_default()),
-        Some("bpm-eval") => bpm_eval::run(),
         Some(_) | None => {
             eprintln!("{USAGE}");
             false
@@ -103,33 +78,44 @@ fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-// Output shows only on failure, so a passing step never buries the one that failed
 fn run_steps(steps: &[&[&str]]) -> bool {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     let workspace_root = workspace_root();
+    steps.iter().all(|step| {
+        quietly(
+            Command::new(&cargo)
+                .args(*step)
+                .current_dir(&workspace_root),
+        )
+    })
+}
 
-    for step in steps {
-        let output = match Command::new(&cargo)
-            .args(*step)
-            .current_dir(&workspace_root)
-            .output()
-        {
-            Ok(output) => output,
-            Err(error) => {
-                eprintln!("xtask: could not run cargo: {error}");
-                return false;
-            }
-        };
-        if output.status.success() {
-            continue;
+// Output shows only on failure, so a passing step never buries the one that failed
+fn quietly(command: &mut Command) -> bool {
+    let shown = format!(
+        "{} {}",
+        command.get_program().to_string_lossy(),
+        command
+            .get_args()
+            .map(|argument| argument.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let output = match command.output() {
+        Ok(output) => output,
+        Err(error) => {
+            eprintln!("xtask: could not run `{shown}`: {error}");
+            return false;
         }
-        eprint!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        eprintln!("xtask: `cargo {}` failed", step.join(" "));
-        return false;
+    };
+    if output.status.success() {
+        return true;
     }
-    true
+    eprint!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    eprintln!("xtask: `{shown}` failed");
+    false
 }

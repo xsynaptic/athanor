@@ -38,7 +38,7 @@ pub struct Policy {
     pub(crate) base: BasePolicy,
     pub(crate) stream: StreamPolicy,
     pub decode_budget: DecodeBudget,
-    pub analyzers: AnalyzerPolicy,
+    pub(crate) analyzers: AnalyzerPolicy,
     pub(crate) derive: DerivePolicy,
 }
 
@@ -82,9 +82,9 @@ impl DecodeBudget {
 
 // BPM folds by octaves into [bpm_fold_low, 2 x bpm_fold_low)
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
-pub struct AnalyzerPolicy {
+pub(crate) struct AnalyzerPolicy {
     pub(crate) max_seconds: f64,
-    pub bpm_fold_low: f64,
+    pub(crate) bpm_fold_low: f64,
 }
 
 // A FLAC metadata block holds under 16 MiB, so the cover cap sits well inside it

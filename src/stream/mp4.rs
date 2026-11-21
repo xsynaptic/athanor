@@ -5,7 +5,7 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-#[derive(Serialize, JsonSchema, Clone, Copy)]
+#[derive(Serialize, JsonSchema, Clone, Copy, Debug)]
 pub(crate) struct Edit {
     pub(crate) segment_duration: u64,
     pub(crate) media_time: i64,

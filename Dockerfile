@@ -98,12 +98,11 @@ RUN --mount=from=tools,source=/out/audiowaveform.deb,target=/tmp/audiowaveform.d
   && apt-get install -y --no-install-recommends /tmp/audiowaveform.deb \
   && rm -rf /var/lib/apt/lists/*
 
-ARG SOUNDSTRETCH_VERSION=2.4.0+ds-1
 COPY --from=keybuild /usr/local/bin/keydetect /usr/local/bin/keydetect
 COPY --from=qmbuild /usr/local/bin/qm-beats /usr/local/bin/qm-beats
 COPY --from=keybuild /usr/local/lib/libkeyfinder.so* /usr/local/lib/
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends soundstretch=${SOUNDSTRETCH_VERSION} libfftw3-double3 \
+  && apt-get install -y --no-install-recommends libfftw3-double3 \
   && rm -rf /var/lib/apt/lists/* \
   && ldconfig
 

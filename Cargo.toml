@@ -60,10 +60,6 @@ opt-level = 3
 [profile.dev.package.fixture-gen]
 opt-level = 3
 
-# The seam test interpolates millions of frames per seam
-[profile.dev.package.xtask]
-opt-level = 3
-
 # Index math on untrusted input panics (exit 101, an internal bug) rather than wrapping into a wrong manifest
 [profile.release]
 debug = "line-tables-only"
@@ -100,4 +96,5 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 assert_cmd = "2.2.2"
 fixture-gen = { path = "fixture-gen" }
 insta = "1.49.0"
+jsonschema = { version = "0.62.0", default-features = false }
 proptest = "1.12.0"

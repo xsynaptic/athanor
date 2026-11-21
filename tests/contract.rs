@@ -324,10 +324,11 @@ fn sigterm_exits_75_without_a_manifest() {
         .read_line(&mut started)
         .unwrap();
     assert!(started.contains("stage_started"), "{started}");
+    // The shell's builtin, since the toolbox's Debian slim has no kill binary
     assert!(
-        Command::new("kill")
-            .arg("-TERM")
-            .arg(child.id().to_string())
+        Command::new("sh")
+            .arg("-c")
+            .arg(format!("kill -TERM {}", child.id()))
             .status()
             .unwrap()
             .success()

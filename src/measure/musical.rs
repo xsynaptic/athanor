@@ -43,10 +43,10 @@ pub(crate) enum BpmAbsence {
 }
 
 #[derive(Serialize, JsonSchema, Clone, Copy, Debug)]
-pub struct Stability {
-    pub window_spread_bpm: f64,
-    pub drift_bpm: f64,
-    pub inlier_share: f64,
+pub(crate) struct Stability {
+    pub(crate) window_spread_bpm: f64,
+    pub(crate) drift_bpm: f64,
+    pub(crate) inlier_share: f64,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -71,9 +71,9 @@ pub(crate) enum KeyAbsence {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Tempo {
-    pub bpm: f64,
-    pub stability: Stability,
+pub(crate) struct Tempo {
+    pub(crate) bpm: f64,
+    pub(crate) stability: Stability,
 }
 
 pub(crate) fn analyze(base: &Path, out: &Path, policy: &AnalyzerPolicy) -> io::Result<(Bpm, Key)> {
@@ -249,7 +249,7 @@ fn thousandths(value: f64) -> f64 {
 }
 
 #[must_use]
-pub fn fold(bpm: f64, low: f64) -> f64 {
+fn fold(bpm: f64, low: f64) -> f64 {
     if !(bpm > 0.0 && low > 0.0) {
         return bpm;
     }
@@ -265,7 +265,7 @@ pub fn fold(bpm: f64, low: f64) -> f64 {
 
 // The mean of the inlier windows, since one window's tempo is quantized by the tracker's 11.6 ms grid
 #[must_use]
-pub fn tempo(beats: &[f64]) -> Option<Tempo> {
+fn tempo(beats: &[f64]) -> Option<Tempo> {
     let windows = window_tempos(beats);
     let center = median(windows.iter().map(|(_, bpm)| *bpm).collect())?;
     let inliers: Vec<(f64, f64)> = windows
