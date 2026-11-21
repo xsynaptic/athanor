@@ -3,6 +3,11 @@ use crate::pcm::{Endian, Pcm};
 
 const FORMAT_PCM: u16 = 1;
 const FORMAT_IEEE_FLOAT: u16 = 3;
+const FORMAT_ALAW: u16 = 6;
+const FORMAT_MPEG_LAYER_3: u16 = 0x55;
+// An MPEG-1 Layer III frame header at 320 kbps, 44.1 kHz, then zeros; nothing decodes it, since the codec alone refuses it
+const MP3_FRAME_HEADER: [u8; 4] = [0xff, 0xfb, 0xe0, 0x44];
+const MP3_FRAME_BYTES: usize = 1044;
 const FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 // KSDATAFORMAT_SUBTYPE GUID bytes after the leading format tag
 const SUBTYPE_GUID_TAIL: [u8; 14] = [
@@ -16,17 +21,57 @@ pub(crate) enum Header {
 }
 
 pub(crate) fn riff(pcm: &Pcm, header: Header) -> Result<Vec<u8>, Error> {
-    let mut body = b"WAVE".to_vec();
-    push_chunk(&mut body, *b"fmt ", &fmt_chunk(pcm, header)?)?;
-    if pcm.is_float() {
-        push_chunk(
-            &mut body,
-            *b"fact",
-            &u32::try_from(pcm.frames())?.to_le_bytes(),
-        )?;
-    }
-    push_chunk(&mut body, *b"data", &pcm.to_bytes(Endian::Little)?)?;
+    wrap(
+        &fmt_chunk(pcm, header)?,
+        pcm.is_float().then(|| pcm.frames()),
+        &pcm.to_bytes(Endian::Little)?,
+    )
+}
 
+// MPEGLAYER3WAVEFORMAT, as Windows' ACM writes an MP3 inside a WAV
+pub(crate) fn mp3(pcm: &Pcm) -> Result<Vec<u8>, Error> {
+    let mut fmt = Vec::with_capacity(30);
+    fmt.extend(FORMAT_MPEG_LAYER_3.to_le_bytes());
+    fmt.extend(pcm.channels.to_le_bytes());
+    fmt.extend(pcm.sample_rate.to_le_bytes());
+    fmt.extend(40_000_u32.to_le_bytes());
+    fmt.extend(1_u16.to_le_bytes());
+    fmt.extend(0_u16.to_le_bytes());
+    fmt.extend(12_u16.to_le_bytes());
+    fmt.extend(1_u16.to_le_bytes());
+    fmt.extend(2_u32.to_le_bytes());
+    fmt.extend(u16::try_from(MP3_FRAME_BYTES)?.to_le_bytes());
+    fmt.extend(1_u16.to_le_bytes());
+    fmt.extend(1393_u16.to_le_bytes());
+    let mut data = Vec::new();
+    for _ in 0..pcm.frames().div_ceil(1152) {
+        data.extend(MP3_FRAME_HEADER);
+        data.resize(data.len() + MP3_FRAME_BYTES - MP3_FRAME_HEADER.len(), 0);
+    }
+    wrap(&fmt, None, &data)
+}
+
+// G.711 A-law, which Symphonia's WAV reader demuxes; the samples are arbitrary, since the codec alone refuses it
+pub(crate) fn alaw(pcm: &Pcm) -> Result<Vec<u8>, Error> {
+    let mut fmt = Vec::with_capacity(18);
+    fmt.extend(FORMAT_ALAW.to_le_bytes());
+    fmt.extend(pcm.channels.to_le_bytes());
+    fmt.extend(pcm.sample_rate.to_le_bytes());
+    fmt.extend((pcm.sample_rate * u32::from(pcm.channels)).to_le_bytes());
+    fmt.extend(pcm.channels.to_le_bytes());
+    fmt.extend(8_u16.to_le_bytes());
+    fmt.extend(0_u16.to_le_bytes());
+    let data = vec![0xd5; pcm.frames() * usize::from(pcm.channels)];
+    wrap(&fmt, Some(pcm.frames()), &data)
+}
+
+fn wrap(fmt: &[u8], fact_frames: Option<usize>, data: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut body = b"WAVE".to_vec();
+    push_chunk(&mut body, *b"fmt ", fmt)?;
+    if let Some(frames) = fact_frames {
+        push_chunk(&mut body, *b"fact", &u32::try_from(frames)?.to_le_bytes())?;
+    }
+    push_chunk(&mut body, *b"data", data)?;
     let mut file = b"RIFF".to_vec();
     file.extend(u32::try_from(body.len())?.to_le_bytes());
     file.extend(body);

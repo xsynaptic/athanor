@@ -1,13 +1,17 @@
 use std::fs;
-use std::io;
+use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use serde_json::{Value, json};
+use serde::Serialize;
 
+use crate::base::Base;
+use crate::manifest::{self, IngestRecipe, Manifest};
+use crate::measure::Measurements;
+use crate::probe::{Report, Verdict};
 use crate::progress::{self, Stage};
-use crate::{album, base, cancel, commit, derive, measure, policy, probe, stream};
+use crate::{album, base, caller, cancel, commit, derive, measure, policy, probe, stream};
 
 const MANIFEST: &str = "manifest.json";
 
@@ -26,6 +30,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(flatten)]
+    Work(Work),
+    /// Print the JSON Schema of each manifest, the derive job and the progress events
+    Schema,
+}
+
+// The commands that write a manifest into `--out`
+#[derive(Subcommand)]
+enum Work {
     Probe {
         path: PathBuf,
         #[arg(long)]
@@ -52,7 +65,7 @@ enum Command {
     },
 }
 
-impl Command {
+impl Work {
     fn out(&self) -> &Path {
         match self {
             Self::Probe { out, .. }
@@ -64,8 +77,17 @@ impl Command {
 }
 
 struct Finished {
-    manifest: Value,
+    manifest: Vec<u8>,
     refused: bool,
+}
+
+impl Finished {
+    fn of<Body: Serialize>(body: Body, refused: bool) -> io::Result<Self> {
+        Ok(Self {
+            manifest: serde_json::to_vec(&Manifest::new(body))?,
+            refused,
+        })
+    }
 }
 
 pub fn run() -> ExitCode {
@@ -77,14 +99,18 @@ pub fn run() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => return usage(&error),
     };
+    let work = match cli.command {
+        Command::Work(work) => work,
+        Command::Schema => return schema(),
+    };
     if let Err(error) = cancel::install() {
         return failed(&error);
     }
-    let manifest = cli.command.out().join(MANIFEST);
+    let manifest = work.out().join(MANIFEST);
     if let Err(error) = remove_stale(&manifest) {
         return failed(&error);
     }
-    let result = execute(&cli.command);
+    let result = execute(&work);
     if cancel::requested() {
         tracing::warn!("cancelled by SIGTERM");
         return ExitCode::from(EX_TEMPFAIL);
@@ -112,10 +138,28 @@ fn usage(error: &clap::Error) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn schema() -> ExitCode {
+    let printed = serde_json::to_vec_pretty(&manifest::schemas())
+        .map_err(io::Error::from)
+        .and_then(|mut document| {
+            document.push(b'\n');
+            progress::print(&document)
+        });
+    match printed {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => failed(&error),
+    }
+}
+
 // A full disk is the box's state, not the file's or the code's
 fn failed(error: &io::Error) -> ExitCode {
+    let kind = error.kind();
+    if kind == io::ErrorKind::InvalidInput {
+        tracing::error!(%error, "caller error");
+        return ExitCode::from(EX_USAGE);
+    }
     if matches!(
-        error.kind(),
+        kind,
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
     ) {
         tracing::error!(%error, "retryable");
@@ -134,24 +178,29 @@ fn remove_stale(manifest: &Path) -> io::Result<()> {
     }
 }
 
-fn write_manifest(path: &Path, manifest: &Value) -> io::Result<()> {
+fn write_manifest(path: &Path, manifest: &[u8]) -> io::Result<()> {
     if let Some(directory) = path.parent() {
         fs::create_dir_all(directory)?;
     }
-    commit::commit(path, &serde_json::to_vec(manifest)?)
+    commit::commit(path, manifest)
 }
 
-fn execute(command: &Command) -> io::Result<Finished> {
-    match command {
-        Command::Probe { path, .. } => {
-            let report = progress::stage(Stage::Probe, || probe::probe(path, &policy::DEFAULT))?;
-            Ok(Finished {
-                refused: report.refusal.is_some(),
-                manifest: json!({ "probe": report }),
-            })
+fn execute(work: &Work) -> io::Result<Finished> {
+    match work {
+        Work::Probe { path, .. } => {
+            let probed = progress::stage(Stage::Probe, || probe::probe(path, &policy::DEFAULT))?;
+            let probe = probed.report;
+            match probed.verdict {
+                Verdict::Accepted { warnings } => {
+                    Finished::of(manifest::Probe::Accepted { warnings, probe }, false)
+                }
+                Verdict::Refused { refusal } => {
+                    Finished::of(manifest::Probe::Refused { refusal, probe }, true)
+                }
+            }
         }
-        Command::Ingest { path, out } => ingest(path, out),
-        Command::Album { manifests, .. } => {
+        Work::Ingest { path, out } => ingest(path, out),
+        Work::Album { manifests, .. } => {
             let album = progress::stage(Stage::Album, || {
                 let tracks = manifests
                     .iter()
@@ -159,59 +208,93 @@ fn execute(command: &Command) -> io::Result<Finished> {
                     .collect::<io::Result<Vec<_>>>()?;
                 Ok(album::album(&tracks))
             })?;
-            Ok(Finished {
-                manifest: json!(album),
-                refused: false,
-            })
+            Finished::of(manifest::Album { album }, false)
         }
-        Command::Derive { base, job, out } => {
+        Work::Derive { base, job, out } => {
+            let policy = policy::DEFAULT.derive;
             let derived = progress::stage(Stage::Derive, || {
-                let job: derive::Job = serde_json::from_slice(&fs::read(job)?)?;
-                derive::derive(base, &job, out, &policy::DEFAULT.derive)
+                derive::derive(base, &read_job(job)?, out, &policy)
             })?;
-            Ok(Finished {
-                manifest: json!(derived),
-                refused: false,
-            })
+            Finished::of(
+                manifest::Derive {
+                    recipe: policy,
+                    derived,
+                },
+                false,
+            )
         }
     }
 }
 
+fn read_job(path: &Path) -> io::Result<derive::Job> {
+    let file = BufReader::new(caller::open(path)?);
+    serde_json::from_reader(file)
+        .map_err(|error| caller::error(format!("{}: {error}", path.display())))
+}
+
 fn ingest(path: &Path, out: &Path) -> io::Result<Finished> {
     let policy = policy::DEFAULT;
-    let report = progress::stage(Stage::Probe, || probe::probe(path, &policy))?;
-    if report.refusal.is_some() {
-        return Ok(Finished {
-            manifest: json!({ "probe": report }),
-            refused: true,
-        });
-    }
+    let recipe = IngestRecipe::of(&policy);
+    let probed = progress::stage(Stage::Probe, || probe::probe(path, &policy))?;
+    let probe = probed.report;
+    let mut warnings = match probed.verdict {
+        Verdict::Accepted { warnings } => warnings,
+        Verdict::Refused { refusal } => {
+            return Finished::of(
+                manifest::Ingest::Refused {
+                    recipe,
+                    refusal,
+                    probe,
+                },
+                true,
+            );
+        }
+    };
     fs::create_dir_all(out)?;
-    let base_path = out.join("base.flac");
-    let base = progress::stage(Stage::Base, || {
-        base::make(path, &report, &base_path, &policy.base)
-    })?;
-    let (measurements, stream) = std::thread::scope(|scope| {
+    let (base, base_warnings) =
+        progress::stage(Stage::Base, || base::make(path, &probe, out, &policy.base))?;
+    warnings.extend(base_warnings);
+    let base_path = out.join(base::FILE);
+    let (measured, stream) = std::thread::scope(|scope| {
         let stream = scope.spawn(|| {
             progress::stage(Stage::Stream, || {
                 stream::make(&base_path, out, &policy.stream)
             })
         });
-        let measurements = progress::stage(Stage::Measure, || {
+        let measured = progress::stage(Stage::Measure, || {
             measure::measure(&base_path, out, &policy.analyzers)
         });
         let stream = stream
             .join()
             .unwrap_or_else(|_| Err(io::Error::other("stream thread panicked")));
-        (measurements, stream)
+        (measured, stream)
     });
-    Ok(Finished {
-        manifest: json!({
-            "probe": report,
-            "base": base,
-            "measurements": measurements?,
-            "stream": stream?,
-        }),
-        refused: false,
-    })
+    let (measurements, measure_warnings) = measured?;
+    warnings.extend(measure_warnings);
+    let original_redundant = original_redundant(&probe, &base, &measurements)?;
+    Finished::of(
+        manifest::Ingest::Accepted {
+            recipe,
+            warnings,
+            original_redundant,
+            probe,
+            base,
+            measurements,
+            stream: stream?,
+        },
+        false,
+    )
+}
+
+// A passthrough base whose samples differ from the upload's is a pipeline fault, caught before the original can be deleted
+fn original_redundant(probe: &Report, base: &Base, measured: &Measurements) -> io::Result<bool> {
+    if !base.passthrough {
+        return Ok(false);
+    }
+    if probe.pcm_sha256.as_deref() != Some(measured.pcm_sha256.as_str()) {
+        return Err(io::Error::other(
+            "passthrough base PCM differs from the upload's",
+        ));
+    }
+    Ok(true)
 }

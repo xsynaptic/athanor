@@ -1,12 +1,11 @@
 use fixture_gen::ebu::{self, Expected, Measure};
-use media_ingest::measure::loudness::{Meter, Reading};
+use media_ingest::measure::loudness::{Absence, Meter, Reading};
 
 const RATE: u32 = 44_100;
 // A 400 ms window lands within 0.5 ms of a burst at a 1 ms hop, a 3 s window within 5 ms at 10 ms; both under 0.01 dB
 const MOMENTARY_HOP_FRAMES: usize = 44;
 const SHORT_TERM_HOP_FRAMES: usize = 441;
 const BLOCK_FRAMES: usize = 4410;
-const TRUE_PEAK_UNMEASURED: Reading = Reading::Absent("measured in the toolbox");
 // The histogram's integrated and the crate's must agree; anything looser hides a misread block
 const SAME_READING: f64 = 1e-6;
 
@@ -81,9 +80,8 @@ fn the_meter_meets_tech_3341_and_3342_at_44_1_khz() {
             | Expected::LoudnessRange { .. } => BLOCK_FRAMES,
         };
         let result = run(&signal.values, channels, hop);
-        let loudness = result.meter.finish(TRUE_PEAK_UNMEASURED, String::new());
         let id = case.id.as_str();
-        let integrated = loudness.integrated_lufs.value();
+        let integrated = result.meter.integrated().value();
         if let (Some(ours), Some(theirs)) = (integrated, result.meter.crate_integrated()) {
             assert_near(id, "histogram integrated", ours, theirs, SAME_READING);
         }
@@ -132,7 +130,7 @@ fn the_meter_meets_tech_3341_and_3342_at_44_1_khz() {
             // True peak runs through ffmpeg's soxr, so the toolbox measures these cases
             Expected::TruePeak { .. } => continue,
             Expected::LoudnessRange { lu } => {
-                let ours = loudness.range_lu.value().unwrap();
+                let ours = result.meter.range().value().unwrap();
                 assert_near(id, "range", ours, lu, ebu::LOUDNESS_RANGE_TOLERANCE_LU);
             }
         }
@@ -144,22 +142,29 @@ fn the_meter_meets_tech_3341_and_3342_at_44_1_khz() {
 #[test]
 fn silence_and_short_signals_read_absent_with_a_reason() {
     let silence = vec![0.0; 2 * 5 * RATE as usize];
-    let loudness = run(&silence, 2, BLOCK_FRAMES)
-        .meter
-        .finish(TRUE_PEAK_UNMEASURED, String::new());
-    assert_eq!(loudness.integrated_lufs.value(), None);
-    assert_eq!(loudness.sample_peak_dbfs.value(), None);
+    let meter = run(&silence, 2, BLOCK_FRAMES).meter;
+    assert_eq!(
+        meter.integrated(),
+        Reading::absent(Absence::BelowAbsoluteGate)
+    );
+    assert_eq!(meter.range(), Reading::absent(Absence::BelowAbsoluteGate));
+    assert_eq!(
+        meter.sample_peak(),
+        Reading::absent(Absence::DigitalSilence)
+    );
 
     let tone: Vec<f64> = (0..2 * 13_230)
         .map(|index| 0.5 * (f64::from(index / 2) * 0.1).sin())
         .collect();
-    let short = run(&tone, 2, BLOCK_FRAMES)
-        .meter
-        .finish(TRUE_PEAK_UNMEASURED, String::new());
+    let short = run(&tone, 2, BLOCK_FRAMES).meter;
     assert_eq!(
-        short.integrated_lufs.value(),
-        None,
+        short.integrated(),
+        Reading::absent(Absence::ShorterThanGatingBlock),
         "0.3 s has no gating block"
     );
-    assert!(short.sample_peak_dbfs.value().is_some());
+    assert_eq!(
+        short.range(),
+        Reading::absent(Absence::ShorterThanShortTermBlock)
+    );
+    assert!(short.sample_peak().value().is_some());
 }

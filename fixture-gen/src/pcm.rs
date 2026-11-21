@@ -97,6 +97,8 @@ impl Samples {
 fn push_int(bytes: &mut Vec<u8>, value: i32, bits: u16, endian: Endian) -> Result<(), Error> {
     let [b0, b1, b2, b3] = value.to_le_bytes();
     match (bits, endian) {
+        // WAV stores 8-bit samples unsigned
+        (8, Endian::Little) => bytes.push(u8::try_from(value + 128)?),
         (16, Endian::Little) => bytes.extend([b0, b1]),
         (16, Endian::Big) => bytes.extend([b1, b0]),
         (24, Endian::Little) => bytes.extend([b0, b1, b2]),

@@ -93,7 +93,6 @@ sha2 = "0.11.1"
 signal-hook = { version = "0.4.6", default-features = false }
 symphonia = { version = "0.6.1", default-features = false, features = ["aiff", "alac", "caf", "flac", "id3v2", "isomp4", "ogg", "pcm", "wav"] }
 symphonia-common = "0.6.1"
-thiserror = "2.0.21"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "json", "std", "tracing-log"] }
 
@@ -102,11 +101,3 @@ assert_cmd = "2.2.2"
 fixture-gen = { path = "fixture-gen" }
 insta = "1.49.0"
 proptest = "1.12.0"
-
-# Temporary: added at the scaffold, each crate comes off this list in the step that first uses it
-[package.metadata.cargo-shear]
-ignored = [
-    "insta",
-    "proptest",
-    "thiserror",
-]

@@ -2,13 +2,15 @@ mod mp4;
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::measure::loudness::{Meter, Reading};
-use crate::measure::{file_sha256, true_peak_chain, true_peak_reading};
+use crate::measure::{true_peak_chain, true_peak_reading};
+use crate::output::OutputFile;
 use crate::policy::StreamPolicy;
 use crate::probe::{self, Report};
 use crate::subprocess::{self, run_piped, run_reading};
@@ -17,12 +19,11 @@ const FFMPEG: &str = "ffmpeg";
 const CODEC: &str = "opus";
 // The reference decoder browsers ship, not ffmpeg's native default
 const DECODER: &str = "libopus";
+const FILE: &str = "stream.mp4";
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub(crate) struct Stream {
-    pub(crate) path: PathBuf,
-    pub(crate) sha256: String,
-    pub(crate) bytes: u64,
+    pub(crate) file: OutputFile,
     pub(crate) codec: &'static str,
     pub(crate) encoder: String,
     pub(crate) filter: String,
@@ -39,7 +40,8 @@ pub(crate) struct Stream {
     pub(crate) seconds: Timings,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
+#[schemars(rename = "StreamDecoded")]
 pub(crate) struct Decoded {
     pub(crate) decoder: String,
     pub(crate) raw_frames: u64,
@@ -49,7 +51,8 @@ pub(crate) struct Decoded {
     pub(crate) true_peak_analyzer: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
+#[schemars(rename = "StreamTimings")]
 pub(crate) struct Timings {
     pub(crate) encode: f64,
     pub(crate) measure: f64,
@@ -57,8 +60,8 @@ pub(crate) struct Timings {
 
 pub(crate) fn make(base: &Path, out: &Path, policy: &StreamPolicy) -> io::Result<Stream> {
     let started = Instant::now();
-    let output = out.join("stream.mp4");
-    let partial = out.join("stream.mp4.partial");
+    let output = out.join(FILE);
+    let partial = output.with_extension("mp4.partial");
     let (encoded, channels) = encode(base, &partial, policy)?;
     fs::rename(&partial, &output)?;
     let encode_seconds = started.elapsed().as_secs_f64();
@@ -80,17 +83,15 @@ pub(crate) fn make(base: &Path, out: &Path, policy: &StreamPolicy) -> io::Result
         _ => false,
     };
     let decoded = measure(&output, channels, encoder_delay, encoded.valid_frames, rate)?;
-    let bytes = fs::metadata(&output)?.len();
+    let file = OutputFile::read(out, FILE)?;
     #[expect(
         clippy::cast_precision_loss,
         reason = "Byte and frame counts stay far below 2^52"
     )]
     let average_kbps =
-        bytes as f64 * 8.0 / (encoded.valid_frames as f64 / f64::from(rate)) / 1000.0;
+        file.bytes as f64 * 8.0 / (encoded.valid_frames as f64 / f64::from(rate)) / 1000.0;
     Ok(Stream {
-        sha256: file_sha256(&output)?,
-        path: output,
-        bytes,
+        file,
         codec: CODEC,
         encoder: format!("{}, libopus", subprocess::version(FFMPEG, "-version")),
         filter: encoded.filter,

@@ -18,6 +18,8 @@ pub(crate) enum Md5 {
     Set,
     // As an unfinalized libFLAC encode leaves it
     Unset,
+    // Set, but to the digest of other samples
+    Wrong,
 }
 
 pub(crate) fn flac(pcm: &Pcm, total_frames: TotalFrames, md5: Md5) -> Result<Vec<u8>, Error> {
@@ -42,8 +44,10 @@ pub(crate) fn flac(pcm: &Pcm, total_frames: TotalFrames, md5: Md5) -> Result<Vec
     if let TotalFrames::Claimed(frames) = total_frames {
         stream.stream_info_mut().set_total_samples(frames);
     }
-    if let Md5::Unset = md5 {
-        stream.stream_info_mut().set_md5_digest(&[0; 16]);
+    match md5 {
+        Md5::Set => {}
+        Md5::Unset => stream.stream_info_mut().set_md5_digest(&[0; 16]),
+        Md5::Wrong => stream.stream_info_mut().set_md5_digest(&[0x5a; 16]),
     }
 
     let mut sink = ByteSink::new();

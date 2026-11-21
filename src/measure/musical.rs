@@ -3,6 +3,7 @@ use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::thread;
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::policy::AnalyzerPolicy;
@@ -17,8 +18,8 @@ const WINDOW_BEATS: usize = 16;
 const INLIER_RATIO: f64 = 0.04;
 const MIN_INLIER_WINDOWS: usize = 8;
 
-#[derive(Serialize)]
-#[serde(untagged)]
+#[derive(Serialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub(crate) enum Bpm {
     Value {
         analyzer: String,
@@ -30,19 +31,26 @@ pub(crate) enum Bpm {
     },
     Absent {
         analyzer: String,
-        absent: &'static str,
+        reason: BpmAbsence,
     },
 }
 
-#[derive(Serialize, Clone, Copy, Debug)]
+#[derive(Serialize, JsonSchema, Clone, Copy, Debug)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BpmAbsence {
+    LongerThanAnalyzerCap,
+    TooFewSteadyBeats,
+}
+
+#[derive(Serialize, JsonSchema, Clone, Copy, Debug)]
 pub struct Stability {
     pub window_spread_bpm: f64,
     pub drift_bpm: f64,
     pub inlier_share: f64,
 }
 
-#[derive(Serialize)]
-#[serde(untagged)]
+#[derive(Serialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub(crate) enum Key {
     Value {
         analyzer: String,
@@ -51,8 +59,15 @@ pub(crate) enum Key {
     },
     Absent {
         analyzer: String,
-        absent: &'static str,
+        reason: KeyAbsence,
     },
+}
+
+#[derive(Serialize, JsonSchema, Clone, Copy, Debug)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum KeyAbsence {
+    LongerThanAnalyzerCap,
+    Silence,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -70,11 +85,11 @@ pub(crate) fn analyze(base: &Path, out: &Path, policy: &AnalyzerPolicy) -> io::R
         return Ok((
             Bpm::Absent {
                 analyzer: bpm_analyzer,
-                absent: "longer than the analyzer cap",
+                reason: BpmAbsence::LongerThanAnalyzerCap,
             },
             Key::Absent {
                 analyzer: key_analyzer,
-                absent: "longer than the analyzer cap",
+                reason: KeyAbsence::LongerThanAnalyzerCap,
             },
         ));
     };
@@ -90,26 +105,12 @@ pub(crate) fn analyze(base: &Path, out: &Path, policy: &AnalyzerPolicy) -> io::R
     });
     fs::remove_file(&wav)?;
     Ok((
-        bpm(beats, bpm_analyzer, policy.bpm_fold_low)?,
-        key_reading(key, key_analyzer)?,
+        bpm(&beats?, bpm_analyzer, policy.bpm_fold_low)?,
+        key_reading(&key?, key_analyzer)?,
     ))
 }
 
-fn bpm(
-    finished: io::Result<subprocess::Finished>,
-    analyzer: String,
-    fold_low: f64,
-) -> io::Result<Bpm> {
-    let finished = match finished {
-        Ok(finished) => finished,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(Bpm::Absent {
-                analyzer,
-                absent: "qm-beats is not installed",
-            });
-        }
-        Err(error) => return Err(error),
-    };
+fn bpm(finished: &subprocess::Finished, analyzer: String, fold_low: f64) -> io::Result<Bpm> {
     if !finished.succeeded {
         return Err(io::Error::other(format!(
             "{QM_BEATS}: {}",
@@ -123,7 +124,7 @@ fn bpm(
     let Some(tempo) = tempo(&beats) else {
         return Ok(Bpm::Absent {
             analyzer,
-            absent: "too few steady beats for a tempo",
+            reason: BpmAbsence::TooFewSteadyBeats,
         });
     };
     Ok(Bpm::Value {
@@ -140,17 +141,7 @@ fn bpm(
     })
 }
 
-fn key_reading(finished: io::Result<subprocess::Finished>, analyzer: String) -> io::Result<Key> {
-    let finished = match finished {
-        Ok(finished) => finished,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(Key::Absent {
-                analyzer,
-                absent: "keydetect is not installed",
-            });
-        }
-        Err(error) => return Err(error),
-    };
+fn key_reading(finished: &subprocess::Finished, analyzer: String) -> io::Result<Key> {
     if !finished.succeeded {
         return Err(io::Error::other(format!(
             "{KEYDETECT}: {}",
@@ -161,7 +152,7 @@ fn key_reading(finished: io::Result<subprocess::Finished>, analyzer: String) -> 
     if stdout.trim().is_empty() {
         return Ok(Key::Absent {
             analyzer,
-            absent: "silence",
+            reason: KeyAbsence::Silence,
         });
     }
     let parsed: serde_json::Value =

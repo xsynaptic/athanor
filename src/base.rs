@@ -1,26 +1,38 @@
 use std::fs;
 use std::io::{self, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
+use crate::measure::loudness::{Absence, Reading};
+use crate::notice::{Notice, Warning, WarningCode};
+use crate::output::OutputFile;
 use crate::policy::BasePolicy;
-use crate::probe::{self, Notice, Report};
+use crate::probe::{self, Report, SampleFormat};
 use crate::subprocess::run_piped;
 
 const FFMPEG: &str = "ffmpeg";
 const BASE_BITS: u32 = 16;
+pub(crate) const FILE: &str = "base.flac";
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub(crate) struct Base {
-    pub(crate) path: PathBuf,
+    pub(crate) file: OutputFile,
+    // The upload's samples reach the base unchanged
+    pub(crate) passthrough: bool,
     pub(crate) filter: Option<String>,
-    pub(crate) resampled_from: Option<u32>,
-    pub(crate) resampled_peak_dbfs: Option<f64>,
+    pub(crate) resampled: Option<Resampled>,
     pub(crate) gain_db: Option<f64>,
-    pub(crate) warnings: Vec<Notice>,
     pub(crate) seconds: f64,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct Resampled {
+    pub(crate) from_rate: u32,
+    // Before the gain, which this peak decides
+    pub(crate) peak_dbfs: Reading,
 }
 
 #[derive(Clone, Copy)]
@@ -41,28 +53,20 @@ impl Input {
 pub(crate) fn make(
     source: &Path,
     report: &Report,
-    output: &Path,
+    out: &Path,
     policy: &BasePolicy,
-) -> io::Result<Base> {
+) -> io::Result<(Base, Vec<Warning>)> {
     let started = Instant::now();
     let (Some(rate), Some(channels)) = (report.sample_rate, report.channels) else {
         return Err(io::Error::other("probe reported no rate or channels"));
     };
     let input = match report.sample_format {
-        Some("f32" | "f64") => Input::Float,
-        _ => Input::Int,
+        Some(SampleFormat::F32 | SampleFormat::F64) => Input::Float,
+        Some(SampleFormat::Int) | None => Input::Int,
     };
     let bits = report.bits_per_sample.unwrap_or(u32::MAX);
     let resample = rate != policy.sample_rate;
-    let mut base = Base {
-        path: output.to_path_buf(),
-        filter: None,
-        resampled_from: resample.then_some(rate),
-        resampled_peak_dbfs: None,
-        gain_db: None,
-        warnings: Vec::new(),
-        seconds: 0.0,
-    };
+    let mut warnings = Vec::new();
 
     // Double on both sides of the resample, or `aresample` negotiates s16 and clips the overs before the gain
     let mut filters: Vec<String> = Vec::new();
@@ -78,6 +82,7 @@ pub(crate) fn make(
     }
 
     // Integer audio at the base rate cannot exceed full scale; a resample's ringing or a float source can
+    let mut resampled = None;
     let mut peak_dbfs = None;
     if resample {
         let peak = resampled_peak(
@@ -88,11 +93,15 @@ pub(crate) fn make(
             channels,
             &filters,
         )?;
-        base.resampled_peak_dbfs = Some(peak);
-        peak_dbfs = Some(peak);
+        resampled = Some(Resampled {
+            from_rate: rate,
+            peak_dbfs: peak,
+        });
+        peak_dbfs = peak.value();
     } else if matches!(input, Input::Float) {
-        peak_dbfs = report.peak_dbfs;
+        peak_dbfs = report.peak_dbfs.and_then(Reading::value);
     }
+    let mut gain_db = None;
     if let Some(peak) = peak_dbfs
         && peak > 0.0
     {
@@ -102,9 +111,9 @@ pub(crate) fn make(
             filters.push("aformat=sample_fmts=dbl".to_owned());
         }
         filters.push(format!("volume={gain}dB:precision=double"));
-        base.gain_db = gain.parse().ok();
-        base.warnings.push(notice(
-            "gain_reduced",
+        gain_db = gain.parse().ok();
+        warnings.push(Notice::new(
+            WarningCode::GainReduced,
             format!("{gain} dB for a peak of {peak:+.2} dBFS"),
         ));
     }
@@ -116,8 +125,8 @@ pub(crate) fn make(
             Input::Float => "float".to_owned(),
             Input::Int => format!("{bits}-bit"),
         };
-        base.warnings.push(notice(
-            "resolution_reduced",
+        warnings.push(Notice::new(
+            WarningCode::ResolutionReduced,
             format!(
                 "{from} {rate} Hz to {BASE_BITS}-bit {} Hz",
                 policy.sample_rate
@@ -125,12 +134,12 @@ pub(crate) fn make(
         ));
     }
 
+    let output = out.join(FILE);
     let partial = output.with_extension("flac.partial");
     let mut args = input_args(input, rate, channels);
-    if !filters.is_empty() {
-        let chain = filters.join(",");
+    let filter = (!filters.is_empty()).then(|| filters.join(","));
+    if let Some(chain) = &filter {
         args.extend(["-af".to_owned(), chain.clone()]);
-        base.filter = Some(chain);
     }
     args.extend(encode_args(policy, &partial));
     run_piped(
@@ -139,13 +148,16 @@ pub(crate) fn make(
         |stdin| feed(source, input, report.decoded_frames, stdin),
         |stdout| io::copy(stdout, &mut io::sink()),
     )?;
-    fs::rename(&partial, output)?;
-    base.seconds = started.elapsed().as_secs_f64();
-    Ok(base)
-}
-
-fn notice(code: &'static str, detail: String) -> Notice {
-    Notice { code, detail }
+    fs::rename(&partial, &output)?;
+    let base = Base {
+        file: OutputFile::read(out, FILE)?,
+        passthrough,
+        filter,
+        resampled,
+        gain_db,
+        seconds: started.elapsed().as_secs_f64(),
+    };
+    Ok((base, warnings))
 }
 
 fn input_args(input: Input, rate: u32, channels: usize) -> Vec<String> {
@@ -201,7 +213,7 @@ fn resampled_peak(
     rate: u32,
     channels: usize,
     filters: &[String],
-) -> io::Result<f64> {
+) -> io::Result<Reading> {
     let mut args = input_args(input, rate, channels);
     args.extend(["-af", &filters.join(","), "-f", "f64le", "pipe:1"].map(str::to_owned));
     let (peak, _) = run_piped(
@@ -222,7 +234,12 @@ fn resampled_peak(
             Ok(peak)
         },
     )?;
-    Ok(20.0 * peak.log10())
+    if peak > 0.0 {
+        return Ok(Reading::Value {
+            value: 20.0 * peak.log10(),
+        });
+    }
+    Ok(Reading::absent(Absence::DigitalSilence))
 }
 
 // Stops at probe's count, so a short tail probe accepted never reaches the end-of-stream error behind it

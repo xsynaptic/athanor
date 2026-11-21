@@ -43,12 +43,17 @@ fn emit(event: &Event) {
         }
     };
     line.push(b'\n');
+    if let Err(error) = print(&line) {
+        tracing::warn!(%error, "progress event not written");
+    }
+}
+
+// Progress lines, or the `schema` command's one document, which emits no progress
+pub(crate) fn print(bytes: &[u8]) -> io::Result<()> {
     #[expect(
         clippy::disallowed_methods,
         reason = "This is stdout's one writer the ban points to"
     )]
     let mut stdout = io::stdout().lock();
-    if let Err(error) = stdout.write_all(&line).and_then(|()| stdout.flush()) {
-        tracing::warn!(%error, "progress event not written");
-    }
+    stdout.write_all(bytes).and_then(|()| stdout.flush())
 }

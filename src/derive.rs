@@ -14,10 +14,13 @@ use lofty::ogg::tag::VorbisComments;
 use lofty::picture::{MimeType, Picture, PictureInformation, PictureType};
 use lofty::tag::TagExt;
 use lofty::tag::items::Timestamp;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use symphonia::core::audio::Channels;
 
+use crate::caller;
+use crate::measure::loudness::Reading;
+use crate::output::OutputFile;
 use crate::policy::DerivePolicy;
 use crate::probe::{self, Report};
 use crate::subprocess::run_piped;
@@ -27,7 +30,7 @@ const FFMPEG: &str = "ffmpeg";
 const REPLAYGAIN_REFERENCE_LUFS: f64 = -18.0;
 const JPEG_MAGIC: &[u8] = &[0xff, 0xd8, 0xff];
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Job {
     pub(crate) tags: Tags,
@@ -36,7 +39,7 @@ pub(crate) struct Job {
     pub(crate) cover: Option<Cover>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, JsonSchema, Default)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Tags {
     pub(crate) title: Option<String>,
@@ -47,6 +50,7 @@ pub(crate) struct Tags {
     pub(crate) track_total: Option<u32>,
     pub(crate) disc_number: Option<u32>,
     pub(crate) disc_total: Option<u32>,
+    // ISO 8601
     pub(crate) date: Option<String>,
     pub(crate) genre: Option<String>,
     pub(crate) label: Option<String>,
@@ -56,16 +60,16 @@ pub(crate) struct Tags {
     pub(crate) comment: Option<String>,
 }
 
-// `None` for silence, whose loudness is −inf
-#[derive(Deserialize, Clone, Copy)]
+// The readings as an ingest or album manifest reports them
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Loudness {
-    pub(crate) integrated_lufs: Option<f64>,
-    pub(crate) true_peak_dbtp: Option<f64>,
+    pub(crate) integrated_lufs: Reading,
+    pub(crate) true_peak_dbtp: Reading,
 }
 
 // etherloom passes the pixel size the FLAC picture block records, so no image parser runs here
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Cover {
     pub(crate) path: PathBuf,
@@ -73,7 +77,7 @@ pub(crate) struct Cover {
     pub(crate) height: u32,
 }
 
-#[derive(Serialize, Default)]
+#[derive(Serialize, JsonSchema, Default)]
 pub(crate) struct ReplayGain {
     pub(crate) track_gain: Option<String>,
     pub(crate) track_peak: Option<String>,
@@ -81,15 +85,13 @@ pub(crate) struct ReplayGain {
     pub(crate) album_peak: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub(crate) struct Download {
     pub(crate) format: &'static str,
-    pub(crate) path: PathBuf,
-    pub(crate) bytes: u64,
-    pub(crate) sha256: String,
+    pub(crate) file: OutputFile,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub(crate) struct Derived {
     pub(crate) downloads: Vec<Download>,
     pub(crate) replaygain: ReplayGain,
@@ -104,21 +106,27 @@ pub(crate) fn derive(
     policy: &DerivePolicy,
 ) -> io::Result<Derived> {
     let started = Instant::now();
+    caller::open(base)?;
     let cover = job
         .cover
         .as_ref()
         .map(|cover| read_cover(cover, policy))
         .transpose()?;
     let replaygain = replaygain(job);
+    // Built before the encode, so a date the caller got wrong fails before any work
+    let id3 = id3v2(&job.tags, &replaygain, cover.as_ref())?;
     fs::create_dir_all(out)?;
 
-    let paths = [
-        ("flac", out.join("download.flac")),
-        ("aiff", out.join("download.aiff")),
-        ("mp3", out.join("download.mp3")),
+    let files = [
+        ("flac", "download.flac"),
+        ("aiff", "download.aiff"),
+        ("mp3", "download.mp3"),
     ];
-    let partial = |path: &Path| path.with_extension(format!("partial.{}", extension(path)));
-    let [(_, flac), (_, aiff), (_, mp3)] = &paths;
+    let partial = |name: &str| {
+        let path = out.join(name);
+        path.with_extension(format!("partial.{}", extension(&path)))
+    };
+    let [(_, flac), (_, aiff), (_, mp3)] = files;
 
     let encode_started = Instant::now();
     let frames = encode(base, &partial(aiff), &partial(mp3), policy)?;
@@ -126,7 +134,6 @@ pub(crate) fn derive(
     let encode_seconds = encode_started.elapsed().as_secs_f64();
     fs::copy(base, partial(flac))?;
 
-    let id3 = id3v2(&job.tags, &replaygain, cover.as_ref())?;
     let id3_options = WriteOptions::new().use_id3v23(true);
     id3.save_to_path(partial(aiff), id3_options)
         .map_err(io::Error::other)?;
@@ -137,14 +144,11 @@ pub(crate) fn derive(
         .map_err(io::Error::other)?;
 
     let mut downloads = Vec::new();
-    for (format, path) in &paths {
-        fs::rename(partial(path), path)?;
-        let (bytes, sha256) = hash_file(path)?;
+    for (format, name) in files {
+        fs::rename(partial(name), out.join(name))?;
         downloads.push(Download {
             format,
-            path: path.clone(),
-            bytes,
-            sha256,
+            file: OutputFile::read(out, name)?,
         });
     }
     Ok(Derived {
@@ -166,16 +170,18 @@ struct CoverImage {
 }
 
 fn read_cover(cover: &Cover, policy: &DerivePolicy) -> io::Result<CoverImage> {
-    let bytes = fs::metadata(&cover.path)?.len();
+    let mut file = caller::open(&cover.path)?;
+    let bytes = file.metadata()?.len();
     if bytes > policy.cover_max_bytes {
-        return Err(io::Error::other(format!(
+        return Err(caller::error(format!(
             "cover is {bytes} bytes, over {}",
             policy.cover_max_bytes
         )));
     }
-    let data = fs::read(&cover.path)?;
+    let mut data = Vec::new();
+    file.read_to_end(&mut data)?;
     if !data.starts_with(JPEG_MAGIC) {
-        return Err(io::Error::other("cover is not a JPEG"));
+        return Err(caller::error("cover is not a JPEG"));
     }
     Ok(CoverImage {
         picture: Picture::unchecked(data)
@@ -196,11 +202,13 @@ fn replaygain(job: &Job) -> ReplayGain {
     let gain = |loudness: &Loudness| {
         loudness
             .integrated_lufs
+            .value()
             .map(|lufs| format!("{:.2} dB", REPLAYGAIN_REFERENCE_LUFS - lufs))
     };
     let peak = |loudness: &Loudness| {
         loudness
             .true_peak_dbtp
+            .value()
             .map(|dbtp| format!("{:.6}", 10_f64.powf(dbtp / 20.0)))
     };
     let album = job.album_loudness.as_ref();
@@ -304,7 +312,7 @@ fn id3v2(tags: &Tags, replaygain: &ReplayGain, cover: Option<&CoverImage>) -> io
     if let (Some(date), Ok(id)) = (&tags.date, FrameId::new("TDRC")) {
         let timestamp: Timestamp = date
             .parse()
-            .map_err(|error| io::Error::other(format!("date {date}: {error}")))?;
+            .map_err(|error| caller::error(format!("date {date}: {error}")))?;
         tag.insert(Frame::Timestamp(TimestampFrame::new(
             id,
             TextEncoding::UTF16,
@@ -345,13 +353,13 @@ fn id3v2(tags: &Tags, replaygain: &ReplayGain, cover: Option<&CoverImage>) -> io
 // ffmpeg writes no tags, so lofty's are the only ones
 fn encode(base: &Path, aiff: &Path, mp3: &Path, policy: &DerivePolicy) -> io::Result<u64> {
     let Some(mut source) = probe::open(base, &mut Report::default())? else {
-        return Err(io::Error::other("base does not open"));
+        return Err(caller::error("base does not open"));
     };
     let (Some(rate), Some(channels)) = (
         source.params.sample_rate,
         source.params.channels.as_ref().map(Channels::count),
     ) else {
-        return Err(io::Error::other("base has no rate or channels"));
+        return Err(caller::error("base has no rate or channels"));
     };
     let layout = if channels == 1 { "mono" } else { "stereo" };
     let bitexact = ["-fflags", "+bitexact", "-flags:a", "+bitexact"];
@@ -503,26 +511,4 @@ fn crc16_ansi(data: &[u8]) -> u16 {
         }
     }
     crc
-}
-
-fn hash_file(path: &Path) -> io::Result<(u64, String)> {
-    let mut file = fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; 1 << 20];
-    let mut bytes = 0_u64;
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        bytes += read as u64;
-        hasher.update(buffer.get(..read).unwrap_or_default());
-    }
-    let sha256 = hasher
-        .finalize()
-        .iter()
-        .flat_map(|byte| [byte >> 4, byte & 0xf])
-        .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
-        .collect();
-    Ok((bytes, sha256))
 }

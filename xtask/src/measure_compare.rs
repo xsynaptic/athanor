@@ -244,7 +244,8 @@ fn try_compare_member(
             .map(|linear| 20.0 * linear.log10())
     };
     let delta = |ours: &Value, theirs: Option<f64>| {
-        ours.as_f64()
+        ours.get("value")
+            .and_then(Value::as_f64)
             .zip(theirs)
             .map(|(ours, theirs)| ours - theirs)
     };
@@ -281,7 +282,7 @@ fn try_compare_member(
         "fingerprint_identical": fingerprint_identical,
         "fingerprint": measurements["fingerprint"],
         "overview_max_difference": overview_difference,
-        "warnings": measurements["warnings"],
+        "warnings": manifest["warnings"],
         "decoded_frames": manifest.pointer("/probe/decoded_frames"),
         "sample_rate": manifest.pointer("/probe/sample_rate"),
         "ours_seconds": measurements["seconds"],

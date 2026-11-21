@@ -244,6 +244,8 @@ fn try_compare_member(
         "ours_errors": ours_errors.chars().take(2000).collect::<String>(),
         "reproducible": reproducible,
         "probe": manifest.get("probe"),
+        "refusal": manifest.get("refusal"),
+        "warnings": manifest.get("warnings"),
         "base": manifest.get("base"),
         "etherloom_exit": etherloom_exit,
         "etherloom_filter": etherloom_filter,
@@ -394,8 +396,7 @@ fn difference(ours: &Path, theirs: &Path) -> Result<Value, Box<dyn Error + Send 
 fn verdict(result: &Value) -> &'static str {
     let Some(difference) = result.get("difference").filter(|value| !value.is_null()) else {
         if result
-            .get("probe")
-            .and_then(|probe| probe.get("refusal"))
+            .get("refusal")
             .is_some_and(|refusal| !refusal.is_null())
         {
             return "refused";
@@ -425,17 +426,14 @@ fn verdict(result: &Value) -> &'static str {
     reason = "serde_json's Value index yields Null for a missing key and never panics"
 )]
 fn ours_outcome(result: &Value) -> String {
-    let refusal = &result["probe"]["refusal"];
+    let refusal = &result["refusal"];
     if !refusal.is_null() {
         return format!("refused {} ({})", refusal["code"], refusal["detail"]);
     }
     if result["base"].is_null() {
         return format!("exited {} without a base", result["ours_exit"]);
     }
-    format!(
-        "{} {}",
-        result["base"]["filter"], result["base"]["warnings"]
-    )
+    format!("{} {}", result["base"]["filter"], result["warnings"])
 }
 
 #[expect(

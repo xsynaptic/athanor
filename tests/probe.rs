@@ -1,13 +1,52 @@
 use std::path::PathBuf;
 
 use fixture_gen::{Kind, Samples, Signal};
+use media_ingest::notice::{RefusalCode, WarningCode};
 use media_ingest::policy;
+use media_ingest::probe::{Probed, Verdict};
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Probe reads a path, so the in-memory fixture goes to a scratch file"
+)]
+fn probe_bytes(directory: &str, name: &str, bytes: &[u8], policy: &policy::Policy) -> Probed {
+    let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    media_ingest::probe::probe(&path, policy).unwrap()
+}
+
+fn probe_fixture(directory: &str, name: &str) -> Probed {
+    let bytes = fixture_gen::build(name).unwrap().bytes;
+    probe_bytes(directory, name, &bytes, &policy::DEFAULT)
+}
+
+fn refusal_code(probed: &Probed) -> Option<RefusalCode> {
+    match &probed.verdict {
+        Verdict::Refused { refusal } => Some(refusal.code),
+        Verdict::Accepted { .. } => None,
+    }
+}
+
+fn warnings(probed: &Probed) -> &[media_ingest::notice::Warning] {
+    match &probed.verdict {
+        Verdict::Accepted { warnings } => warnings,
+        Verdict::Refused { .. } => &[],
+    }
+}
+
+fn code_name(code: impl serde::Serialize) -> String {
+    serde_json::to_value(code)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
 
 // CAF writes 0 for ALAC and MP4 nothing, so each container must agree with what was encoded
 #[test]
 fn probe_reports_the_encoded_depth_of_every_valid_integer_fixture() {
-    let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("probe-depth");
-    std::fs::create_dir_all(&directory).unwrap();
     let mut checked = 0;
     for (name, kind) in fixture_gen::entries() {
         if kind != Kind::Valid {
@@ -17,48 +56,54 @@ fn probe_reports_the_encoded_depth_of_every_valid_integer_fixture() {
         let Samples::Int { bits, .. } = fixture.pcm.samples else {
             continue;
         };
-        let path = directory.join(name);
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "Probe reads a path, so the in-memory fixture goes to a scratch file"
-        )]
-        std::fs::write(&path, &fixture.bytes).unwrap();
-        let report = media_ingest::probe::probe(&path, &policy::DEFAULT).unwrap();
-        assert_eq!(report.bits_per_sample, Some(u32::from(bits)), "{name}");
-        assert!(
-            report.refusal.is_none(),
-            "{name}: {:?}",
-            report.refusal.map(|notice| notice.code)
+        let probed = probe_bytes("probe-depth", name, &fixture.bytes, &policy::DEFAULT);
+        assert_eq!(
+            probed.report.bits_per_sample,
+            Some(u32::from(bits)),
+            "{name}"
         );
+        assert_eq!(refusal_code(&probed), None, "{name}");
         checked += 1;
     }
     assert!(checked > 10);
 }
 
+// Each state a constructed report cannot vouch for, reached through Symphonia itself
+#[test]
+fn decode_only_states_get_their_code() {
+    let mut checked = 0;
+    for (name, kind) in fixture_gen::entries() {
+        let Kind::Flagged { code } = kind else {
+            continue;
+        };
+        let probed = probe_fixture("probe-flagged", name);
+        let refused = refusal_code(&probed).map(code_name);
+        let warned: Vec<String> = warnings(&probed)
+            .iter()
+            .map(|warning| code_name(warning.code))
+            .collect();
+        assert!(
+            refused.as_deref() == Some(code) || warned.iter().any(|warning| warning == code),
+            "{name}: expected {code}, got {:?} with warnings {warned:?}",
+            probed.verdict
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 8);
+}
+
 #[test]
 fn a_spent_decode_budget_refuses_as_decode_too_slow() {
-    let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("probe-budget");
-    std::fs::create_dir_all(&directory).unwrap();
-    let path = directory.join("flac-s16.flac");
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "Probe reads a path, so the in-memory fixture goes to a scratch file"
-    )]
-    std::fs::write(&path, fixture_gen::build("flac-s16.flac").unwrap().bytes).unwrap();
     let mut spent = policy::DEFAULT;
     spent.decode_budget.grace_cpu_seconds = 0.0;
     spent.decode_budget.ceiling_cpu_seconds = 0.0;
-    let report = media_ingest::probe::probe(&path, &spent).unwrap();
-    assert_eq!(
-        report.refusal.map(|notice| notice.code),
-        Some("decode_too_slow")
-    );
+    let bytes = fixture_gen::build("flac-s16.flac").unwrap().bytes;
+    let probed = probe_bytes("probe-budget", "flac-s16.flac", &bytes, &spent);
+    assert_eq!(refusal_code(&probed), Some(RefusalCode::DecodeTooSlow));
 }
 
 #[test]
 fn a_short_tail_passes_only_on_a_whole_frame_with_its_md5_unset() {
-    let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("probe-short-tail");
-    std::fs::create_dir_all(&directory).unwrap();
     let mut checked = 0;
     for (name, kind) in fixture_gen::entries() {
         let Kind::ShortTail {
@@ -69,35 +114,32 @@ fn a_short_tail_passes_only_on_a_whole_frame_with_its_md5_unset() {
             continue;
         };
         let fixture = fixture_gen::build(name).unwrap();
-        let path = directory.join(name);
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "Probe reads a path, so the in-memory fixture goes to a scratch file"
-        )]
-        std::fs::write(&path, &fixture.bytes).unwrap();
-        let report = media_ingest::probe::probe(&path, &policy::DEFAULT).unwrap();
-        assert_eq!(report.claimed_frames, Some(claimed_frames as u64), "{name}");
-        let tail = report
-            .warnings
+        let probed = probe_bytes("probe-short-tail", name, &fixture.bytes, &policy::DEFAULT);
+        assert_eq!(
+            probed.report.claimed_frames,
+            Some(claimed_frames as u64),
+            "{name}"
+        );
+        let tail = warnings(&probed)
             .iter()
-            .find(|notice| notice.code == "truncated_tail");
+            .find(|notice| notice.code == WarningCode::TruncatedTail);
         if accepted {
-            assert!(
-                report.refusal.is_none(),
-                "{name}: {:?}",
-                report.refusal.map(|notice| notice.code)
-            );
+            assert_eq!(refusal_code(&probed), None, "{name}");
             let missing = claimed_frames - fixture.pcm.frames();
             assert_eq!(
                 tail.map(|notice| notice.detail.as_str()),
                 Some(format!("{missing} of {claimed_frames} frames missing").as_str()),
                 "{name}"
             );
-            assert_eq!(report.decoded_frames, fixture.pcm.frames() as u64, "{name}");
+            assert_eq!(
+                probed.report.decoded_frames,
+                fixture.pcm.frames() as u64,
+                "{name}"
+            );
         } else {
             assert_eq!(
-                report.refusal.map(|notice| notice.code),
-                Some("truncated"),
+                refusal_code(&probed),
+                Some(RefusalCode::Truncated),
                 "{name}"
             );
             assert!(tail.is_none(), "{name}");
@@ -107,27 +149,14 @@ fn a_short_tail_passes_only_on_a_whole_frame_with_its_md5_unset() {
     assert_eq!(checked, 3);
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "Probe reads a path, so the in-memory fixture goes to a scratch file"
-)]
-fn probe_bytes(name: &str, bytes: &[u8]) -> media_ingest::probe::Report {
-    let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("probe-bytes");
-    std::fs::create_dir_all(&directory).unwrap();
-    let path = directory.join(name);
-    std::fs::write(&path, bytes).unwrap();
-    media_ingest::probe::probe(&path, &policy::DEFAULT).unwrap()
-}
-
 #[test]
 fn a_rate_the_header_rules_out_is_refused_without_a_decode() {
     let signal = Signal::sine(22_050, 22_050, &[997.0, 1499.0], -3.0);
-    let report = probe_bytes("low-rate.wav", &fixture_gen::wav_s16(&signal).unwrap());
-    assert_eq!(
-        report.refusal.map(|notice| notice.code),
-        Some("sample_rate_too_low")
-    );
-    assert_eq!(report.decoded_frames, 0);
+    let bytes = fixture_gen::wav_s16(&signal).unwrap();
+    let probed = probe_bytes("probe-bytes", "low-rate.wav", &bytes, &policy::DEFAULT);
+    assert_eq!(refusal_code(&probed), Some(RefusalCode::SampleRateTooLow));
+    assert_eq!(probed.report.decoded_frames, 0);
+    assert_eq!(probed.report.pcm_sha256, None);
 }
 
 // A plain WAV ends on its sample data, so the last four bytes are the last f32 sample
@@ -137,8 +166,37 @@ fn a_non_finite_float_sample_is_refused_as_corrupt() {
         let mut bytes = fixture_gen::build("wav-f32.wav").unwrap().bytes;
         let end = bytes.len();
         bytes[end - 4..].copy_from_slice(&sample.to_le_bytes());
-        let refusal = probe_bytes(name, &bytes).refusal.unwrap();
-        assert_eq!(refusal.code, "corrupt", "{name}");
+        let probed = probe_bytes("probe-bytes", name, &bytes, &policy::DEFAULT);
+        let Verdict::Refused { refusal } = probed.verdict else {
+            panic!("{name}: accepted");
+        };
+        assert_eq!(refusal.code, RefusalCode::Corrupt, "{name}");
         assert_eq!(refusal.detail, "non-finite float sample", "{name}");
+        assert_eq!(probed.report.peak_dbfs, None, "{name}");
+    }
+}
+
+// Found by the mutation test: Symphonia 0.6.1's RIFF reader multiplies the claimed channel count in a `u16`
+// When these turn into `too_many_channels`, Symphonia has fixed the overflow
+#[test]
+fn a_header_that_panics_the_reader_is_refused_as_corrupt() {
+    let mut aiff = fixture_gen::build("aiff-s16.aiff").unwrap().bytes;
+    aiff[20] = 0x80;
+    let mut wav = fixture_gen::build("wav-s32.wav").unwrap().bytes;
+    wav[22..24].copy_from_slice(&16_384_u16.to_le_bytes());
+    for (name, bytes) in [
+        ("aiff-32770-channels.aiff", aiff),
+        ("wav-16384-channels.wav", wav),
+    ] {
+        let probed = probe_bytes("probe-panic", name, &bytes, &policy::DEFAULT);
+        let Verdict::Refused { refusal } = probed.verdict else {
+            panic!("{name}: accepted");
+        };
+        assert_eq!(refusal.code, RefusalCode::Corrupt, "{name}");
+        assert!(
+            refusal.detail.starts_with("decoder panicked: "),
+            "{name}: {}",
+            refusal.detail
+        );
     }
 }

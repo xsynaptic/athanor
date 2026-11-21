@@ -56,7 +56,13 @@ fn an_accepted_probe_exits_0_with_stage_events_and_its_manifest() {
     assert_eq!(events[0]["stage"], "probe");
     assert_eq!(events[1]["event"], "stage_finished");
     assert!(events[1]["seconds"].as_f64().unwrap() >= 0.0);
-    assert!(manifest(&out)["probe"]["refusal"].is_null());
+    let manifest = manifest(&out);
+    assert_eq!(manifest["schema_version"], 1);
+    assert_eq!(manifest["tool"]["name"], "media-ingest");
+    assert_eq!(manifest["tool"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(manifest["outcome"], "accepted");
+    assert_eq!(manifest["warnings"], serde_json::json!([]));
+    assert!(manifest.get("refusal").is_none());
 }
 
 #[test]
@@ -71,10 +77,11 @@ fn a_refused_upload_exits_65_with_its_manifest() {
         .arg(&out)
         .assert()
         .code(65);
-    assert_eq!(
-        manifest(&out)["probe"]["refusal"]["code"],
-        "unsupported_format"
-    );
+    let manifest = manifest(&out);
+    assert_eq!(manifest["outcome"], "refused");
+    assert_eq!(manifest["refusal"]["code"], "unsupported_format");
+    assert_eq!(manifest["recipe"]["base"]["sample_rate"], 44_100);
+    assert!(manifest.get("base").is_none());
 }
 
 #[test]
@@ -105,20 +112,185 @@ fn a_usage_error_exits_64_without_a_manifest() {
     clippy::disallowed_methods,
     reason = "A manifest from an earlier run must not survive this one's failure"
 )]
-#[test]
-fn an_internal_error_exits_70_and_removes_a_stale_manifest() {
-    let directory = scratch("internal");
-    let out = directory.join("out");
-    fs::create_dir_all(&out).unwrap();
+fn stale_manifest(out: &Path) {
+    fs::create_dir_all(out).unwrap();
     fs::write(out.join(MANIFEST), b"{}").unwrap();
+}
+
+#[test]
+fn a_missing_upload_exits_64_and_removes_a_stale_manifest() {
+    let directory = scratch("missing");
+    let out = directory.join("out");
+    stale_manifest(&out);
     cargo_bin_cmd!("media-ingest")
         .arg("probe")
         .arg(directory.join("missing.flac"))
         .arg("--out")
         .arg(&out)
         .assert()
+        .code(64);
+    assert!(!out.join(MANIFEST).exists());
+}
+
+#[test]
+fn a_directory_as_the_upload_exits_64() {
+    let directory = scratch("directory-upload");
+    cargo_bin_cmd!("media-ingest")
+        .arg("ingest")
+        .arg(&directory)
+        .arg("--out")
+        .arg(directory.join("out"))
+        .assert()
+        .code(64);
+}
+
+// The partial manifest's path is taken by a directory, so the commit fails after the probe succeeds
+#[test]
+fn an_internal_error_exits_70_and_removes_a_stale_manifest() {
+    let directory = scratch("internal");
+    let input = write_fixture(&directory, "flac-s16.flac");
+    let out = directory.join("out");
+    stale_manifest(&out);
+    fs::create_dir_all(out.join("manifest.partial")).unwrap();
+    cargo_bin_cmd!("media-ingest")
+        .arg("probe")
+        .arg(&input)
+        .arg("--out")
+        .arg(&out)
+        .assert()
         .code(70);
     assert!(!out.join(MANIFEST).exists());
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The job and cover are the caller's inputs, written here as etherloom would"
+)]
+fn derive_exits(name: &str, job: &Value, cover: Option<&[u8]>) -> i32 {
+    let directory = scratch(name);
+    let base = write_fixture(&directory, "flac-s16.flac");
+    let job_path = directory.join("job.json");
+    let mut job = job.clone();
+    if let Some(cover) = cover {
+        let cover_path = directory.join("cover.jpg");
+        fs::write(&cover_path, cover).unwrap();
+        job["cover"] = serde_json::json!({ "path": cover_path, "width": 1, "height": 1 });
+    }
+    fs::write(&job_path, serde_json::to_vec(&job).unwrap()).unwrap();
+    let out = directory.join("out");
+    let output = cargo_bin_cmd!("media-ingest")
+        .arg("derive")
+        .arg(&base)
+        .arg("--job")
+        .arg(&job_path)
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(!out.join(MANIFEST).exists(), "{name}");
+    output.status.code().unwrap()
+}
+
+fn job(date: &str) -> Value {
+    let reading = serde_json::json!({ "state": "absent", "reason": "digital_silence" });
+    serde_json::json!({
+        "tags": { "title": "Fixture", "date": date },
+        "track_loudness": { "integrated_lufs": reading, "true_peak_dbtp": reading },
+        "album_loudness": null,
+    })
+}
+
+// Each is checked before the encode, so none needs ffmpeg
+#[test]
+fn derive_caller_errors_exit_64() {
+    assert_eq!(
+        derive_exits("unparsable-job", &serde_json::json!({ "tags": 1 }), None),
+        64
+    );
+    assert_eq!(derive_exits("bad-date", &job("the first of may"), None), 64);
+    assert_eq!(
+        derive_exits("not-a-jpeg", &job("2012-05-01"), Some(b"GIF89a")),
+        64
+    );
+    let oversized = [0xff_u8, 0xd8, 0xff]
+        .into_iter()
+        .chain(std::iter::repeat_n(0, 8 << 20))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        derive_exits("big-cover", &job("2012-05-01"), Some(&oversized)),
+        64
+    );
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The job is the caller's input, written here as etherloom would"
+)]
+#[test]
+fn derive_on_a_missing_base_exits_64() {
+    let directory = scratch("missing-base");
+    let job_path = directory.join("job.json");
+    fs::write(&job_path, serde_json::to_vec(&job("2012-05-01")).unwrap()).unwrap();
+    cargo_bin_cmd!("media-ingest")
+        .arg("derive")
+        .arg(directory.join("base.flac"))
+        .arg("--job")
+        .arg(&job_path)
+        .arg("--out")
+        .arg(directory.join("out"))
+        .assert()
+        .code(64);
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The manifest is the caller's input, written here as etherloom would"
+)]
+#[test]
+fn album_over_a_refused_ingest_manifest_exits_64() {
+    let directory = scratch("album-refused");
+    let track = directory.join("track.json");
+    fs::write(
+        &track,
+        br#"{"schema_version":1,"outcome":"refused","refusal":{"code":"empty","detail":""}}"#,
+    )
+    .unwrap();
+    cargo_bin_cmd!("media-ingest")
+        .arg("album")
+        .arg(&track)
+        .arg("--out")
+        .arg(directory.join("out"))
+        .assert()
+        .code(64);
+}
+
+// The shape test: a change to any manifest, the derive job or the progress events shows up as a diff to accept
+#[test]
+fn schema_prints_every_contract() {
+    let assert = cargo_bin_cmd!("media-ingest")
+        .arg("schema")
+        .assert()
+        .code(0);
+    let printed = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    let schemas: Value = serde_json::from_str(&printed).unwrap();
+    let names: Vec<&str> = schemas
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "album",
+            "derive",
+            "derive_job",
+            "ingest",
+            "probe",
+            "progress_event"
+        ]
+    );
+    insta::assert_snapshot!("schema", printed);
 }
 
 // album blocks opening the FIFO until the test writes to it, so SIGTERM always lands mid-run

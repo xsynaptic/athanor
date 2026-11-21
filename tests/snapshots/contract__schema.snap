@@ -1,0 +1,2509 @@
+---
+source: tests/contract.rs
+expression: printed
+---
+{
+  "probe": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "ProbeManifest",
+    "type": "object",
+    "properties": {
+      "schema_version": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
+      },
+      "tool": {
+        "$ref": "#/$defs/Tool"
+      }
+    },
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "const": "accepted"
+          },
+          "probe": {
+            "$ref": "#/$defs/Report"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/WarningCodeNotice"
+            }
+          }
+        },
+        "required": [
+          "outcome",
+          "warnings",
+          "probe"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "const": "refused"
+          },
+          "probe": {
+            "$ref": "#/$defs/Report"
+          },
+          "refusal": {
+            "$ref": "#/$defs/RefusalCodeNotice"
+          }
+        },
+        "required": [
+          "outcome",
+          "refusal",
+          "probe"
+        ]
+      }
+    ],
+    "required": [
+      "schema_version",
+      "tool"
+    ],
+    "$defs": {
+      "Absence": {
+        "type": "string",
+        "enum": [
+          "digital_silence",
+          "below_absolute_gate",
+          "shorter_than_gating_block",
+          "shorter_than_short_term_block"
+        ]
+      },
+      "Md5": {
+        "type": "string",
+        "enum": [
+          "match",
+          "mismatch",
+          "absent",
+          "not_applicable"
+        ]
+      },
+      "Reading": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "const": "value"
+              },
+              "value": {
+                "type": "number",
+                "format": "double"
+              }
+            },
+            "required": [
+              "state",
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "$ref": "#/$defs/Absence"
+              },
+              "state": {
+                "type": "string",
+                "const": "absent"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ]
+          }
+        ]
+      },
+      "RefusalCode": {
+        "type": "string",
+        "enum": [
+          "too_large",
+          "unsupported_format",
+          "lossy_codec",
+          "too_many_channels",
+          "sample_rate_too_low",
+          "sample_rate_too_high",
+          "bit_depth_too_low",
+          "too_long",
+          "decode_too_slow",
+          "truncated",
+          "corrupt",
+          "empty"
+        ]
+      },
+      "RefusalCodeNotice": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "$ref": "#/$defs/RefusalCode"
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "detail"
+        ]
+      },
+      "Report": {
+        "type": "object",
+        "properties": {
+          "bits_per_sample": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "channels": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 0
+          },
+          "claimed_frames": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "codec": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "container": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "decode_cpu_seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "decode_seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "decoded_frames": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "marker": {
+            "type": "string"
+          },
+          "md5": {
+            "$ref": "#/$defs/Md5"
+          },
+          "pcm_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "peak_dbfs": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Reading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sample_format": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SampleFormat"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sample_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0
+          },
+          "stopped_by": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Stop"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trailing_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "unopened": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Unopened"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "bytes",
+          "marker",
+          "decoded_frames",
+          "md5",
+          "decode_seconds",
+          "decode_cpu_seconds"
+        ]
+      },
+      "SampleFormat": {
+        "type": "string",
+        "enum": [
+          "int",
+          "f32",
+          "f64"
+        ]
+      },
+      "Stop": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "const": "frame_limit"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "const": "decode_budget"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "const": "non_finite_sample"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string",
+                "const": "end_of_file"
+              }
+            },
+            "required": [
+              "reason",
+              "detail"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string",
+                "const": "decode_error"
+              }
+            },
+            "required": [
+              "reason",
+              "detail"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string",
+                "const": "panicked"
+              }
+            },
+            "required": [
+              "reason",
+              "detail"
+            ]
+          }
+        ]
+      },
+      "Tool": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "version"
+        ]
+      },
+      "Unopened": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string",
+                "const": "unknown_format"
+              }
+            },
+            "required": [
+              "reason",
+              "detail"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "const": "no_audio_track"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "const": "no_codec_parameters"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "const": "lossy_codec"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string",
+                "const": "no_decoder"
+              }
+            },
+            "required": [
+              "reason",
+              "detail"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string",
+                "const": "panicked"
+              }
+            },
+            "required": [
+              "reason",
+              "detail"
+            ]
+          }
+        ]
+      },
+      "WarningCode": {
+        "type": "string",
+        "enum": [
+          "mono",
+          "checksum_absent",
+          "truncated_tail",
+          "gain_reduced",
+          "resolution_reduced",
+          "clipping",
+          "near_silent"
+        ]
+      },
+      "WarningCodeNotice": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "$ref": "#/$defs/WarningCode"
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "detail"
+        ]
+      }
+    }
+  },
+  "ingest": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "IngestManifest",
+    "type": "object",
+    "properties": {
+      "schema_version": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
+      },
+      "tool": {
+        "$ref": "#/$defs/Tool"
+      }
+    },
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "base": {
+            "$ref": "#/$defs/Base"
+          },
+          "measurements": {
+            "$ref": "#/$defs/Measurements"
+          },
+          "original_redundant": {
+            "type": "boolean"
+          },
+          "outcome": {
+            "type": "string",
+            "const": "accepted"
+          },
+          "probe": {
+            "$ref": "#/$defs/Report"
+          },
+          "recipe": {
+            "$ref": "#/$defs/IngestRecipe"
+          },
+          "stream": {
+            "$ref": "#/$defs/Stream"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/WarningCodeNotice"
+            }
+          }
+        },
+        "required": [
+          "outcome",
+          "recipe",
+          "warnings",
+          "original_redundant",
+          "probe",
+          "base",
+          "measurements",
+          "stream"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "const": "refused"
+          },
+          "probe": {
+            "$ref": "#/$defs/Report"
+          },
+          "recipe": {
+            "$ref": "#/$defs/IngestRecipe"
+          },
+          "refusal": {
+            "$ref": "#/$defs/RefusalCodeNotice"
+          }
+        },
+        "required": [
+          "outcome",
+          "recipe",
+          "refusal",
+          "probe"
+        ]
+      }
+    ],
+    "required": [
+      "schema_version",
+      "tool"
+    ],
+    "$defs": {
+      "Absence": {
+        "type": "string",
+        "enum": [
+          "digital_silence",
+          "below_absolute_gate",
+          "shorter_than_gating_block",
+          "shorter_than_short_term_block"
+        ]
+      },
+      "AnalyzerPolicy": {
+        "type": "object",
+        "properties": {
+          "bpm_fold_low": {
+            "type": "number",
+            "format": "double"
+          },
+          "max_seconds": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "max_seconds",
+          "bpm_fold_low"
+        ]
+      },
+      "Bands": {
+        "type": "object",
+        "properties": {
+          "analyzer": {
+            "type": "string"
+          },
+          "file": {
+            "$ref": "#/$defs/OutputFile"
+          },
+          "frames": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "analyzer",
+          "file",
+          "frames"
+        ]
+      },
+      "Base": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "$ref": "#/$defs/OutputFile"
+          },
+          "filter": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gain_db": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "passthrough": {
+            "type": "boolean"
+          },
+          "resampled": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Resampled"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seconds": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "file",
+          "passthrough",
+          "seconds"
+        ]
+      },
+      "BasePolicy": {
+        "type": "object",
+        "properties": {
+          "flac_compression_level": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "headroom_db": {
+            "type": "number",
+            "format": "double"
+          },
+          "sample_rate": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "soxr_cutoff": {
+            "type": "number",
+            "format": "double"
+          },
+          "soxr_precision": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "sample_rate",
+          "soxr_precision",
+          "soxr_cutoff",
+          "flac_compression_level",
+          "headroom_db"
+        ]
+      },
+      "Bpm": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "analyzer": {
+                "type": "string"
+              },
+              "beats": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              },
+              "bpm": {
+                "type": "number",
+                "format": "double"
+              },
+              "detected_bpm": {
+                "type": "number",
+                "format": "double"
+              },
+              "fold_range_bpm": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "maxItems": 2,
+                "minItems": 2
+              },
+              "stability": {
+                "$ref": "#/$defs/Stability"
+              },
+              "state": {
+                "type": "string",
+                "const": "value"
+              }
+            },
+            "required": [
+              "state",
+              "analyzer",
+              "bpm",
+              "detected_bpm",
+              "fold_range_bpm",
+              "beats",
+              "stability"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "analyzer": {
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/$defs/BpmAbsence"
+              },
+              "state": {
+                "type": "string",
+                "const": "absent"
+              }
+            },
+            "required": [
+              "state",
+              "analyzer",
+              "reason"
+            ]
+          }
+        ]
+      },
+      "BpmAbsence": {
+        "type": "string",
+        "enum": [
+          "longer_than_analyzer_cap",
+          "too_few_steady_beats"
+        ]
+      },
+      "Clipping": {
+        "type": "object",
+        "properties": {
+          "clipped_samples": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "run_lengths": {
+            "type": "object",
+            "additionalProperties": false,
+            "patternProperties": {
+              "^\\d+$": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              }
+            }
+          },
+          "run_threshold": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "runs": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "runs_per_minute": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "run_threshold",
+          "runs",
+          "runs_per_minute",
+          "clipped_samples",
+          "run_lengths"
+        ]
+      },
+      "DecodeBudget": {
+        "type": "object",
+        "properties": {
+          "ceiling_cpu_seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "floor_realtime": {
+            "type": "number",
+            "format": "double"
+          },
+          "grace_cpu_seconds": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "grace_cpu_seconds",
+          "floor_realtime",
+          "ceiling_cpu_seconds"
+        ]
+      },
+      "Edit": {
+        "type": "object",
+        "properties": {
+          "media_time": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "segment_duration": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "segment_duration",
+          "media_time"
+        ]
+      },
+      "Fingerprint": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "algorithm": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              },
+              "analyzer": {
+                "type": "string"
+              },
+              "duration_seconds": {
+                "type": "number",
+                "format": "double"
+              },
+              "file": {
+                "$ref": "#/$defs/OutputFile"
+              },
+              "items": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              },
+              "state": {
+                "type": "string",
+                "const": "value"
+              }
+            },
+            "required": [
+              "state",
+              "analyzer",
+              "algorithm",
+              "file",
+              "duration_seconds",
+              "items"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "analyzer": {
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/$defs/FingerprintAbsence"
+              },
+              "state": {
+                "type": "string",
+                "const": "absent"
+              }
+            },
+            "required": [
+              "state",
+              "analyzer",
+              "reason"
+            ]
+          }
+        ]
+      },
+      "FingerprintAbsence": {
+        "type": "string",
+        "enum": [
+          "too_short"
+        ]
+      },
+      "Histogram": {
+        "type": "object",
+        "properties": {
+          "bin_lu": {
+            "type": "number",
+            "format": "double"
+          },
+          "bins": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0
+                },
+                {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0
+                }
+              ]
+            }
+          },
+          "lowest_lufs": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "lowest_lufs",
+          "bin_lu",
+          "bins"
+        ]
+      },
+      "IngestRecipe": {
+        "type": "object",
+        "properties": {
+          "analyzers": {
+            "$ref": "#/$defs/AnalyzerPolicy"
+          },
+          "base": {
+            "$ref": "#/$defs/BasePolicy"
+          },
+          "decode_budget": {
+            "$ref": "#/$defs/DecodeBudget"
+          },
+          "stream": {
+            "$ref": "#/$defs/StreamPolicy"
+          }
+        },
+        "required": [
+          "base",
+          "stream",
+          "decode_budget",
+          "analyzers"
+        ]
+      },
+      "Key": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "analyzer": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "const": "value"
+              },
+              "tonic": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "analyzer",
+              "tonic",
+              "mode"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "analyzer": {
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/$defs/KeyAbsence"
+              },
+              "state": {
+                "type": "string",
+                "const": "absent"
+              }
+            },
+            "required": [
+              "state",
+              "analyzer",
+              "reason"
+            ]
+          }
+        ]
+      },
+      "KeyAbsence": {
+        "type": "string",
+        "enum": [
+          "longer_than_analyzer_cap",
+          "silence"
+        ]
+      },
+      "Loudness": {
+        "type": "object",
+        "properties": {
+          "analyzer": {
+            "type": "string"
+          },
+          "gating_histogram": {
+            "$ref": "#/$defs/Histogram"
+          },
+          "integrated_lufs": {
+            "$ref": "#/$defs/Reading"
+          },
+          "range_lu": {
+            "$ref": "#/$defs/Reading"
+          },
+          "sample_peak_dbfs": {
+            "$ref": "#/$defs/Reading"
+          },
+          "short_term_histogram": {
+            "$ref": "#/$defs/Histogram"
+          },
+          "true_peak_analyzer": {
+            "type": "string"
+          },
+          "true_peak_dbtp": {
+            "$ref": "#/$defs/Reading"
+          }
+        },
+        "required": [
+          "analyzer",
+          "integrated_lufs",
+          "range_lu",
+          "sample_peak_dbfs",
+          "true_peak_dbtp",
+          "true_peak_analyzer",
+          "gating_histogram",
+          "short_term_histogram"
+        ]
+      },
+      "Md5": {
+        "type": "string",
+        "enum": [
+          "match",
+          "mismatch",
+          "absent",
+          "not_applicable"
+        ]
+      },
+      "MeasureTimings": {
+        "type": "object",
+        "properties": {
+          "bpm_key": {
+            "type": "number",
+            "format": "double"
+          },
+          "decode_loudness_bands": {
+            "type": "number",
+            "format": "double"
+          },
+          "fingerprint": {
+            "type": "number",
+            "format": "double"
+          },
+          "peaks": {
+            "type": "number",
+            "format": "double"
+          },
+          "total": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "decode_loudness_bands",
+          "peaks",
+          "fingerprint",
+          "bpm_key",
+          "total"
+        ]
+      },
+      "Measurements": {
+        "type": "object",
+        "properties": {
+          "bands": {
+            "$ref": "#/$defs/Bands"
+          },
+          "bpm": {
+            "$ref": "#/$defs/Bpm"
+          },
+          "clipping": {
+            "$ref": "#/$defs/Clipping"
+          },
+          "fingerprint": {
+            "$ref": "#/$defs/Fingerprint"
+          },
+          "key": {
+            "$ref": "#/$defs/Key"
+          },
+          "loudness": {
+            "$ref": "#/$defs/Loudness"
+          },
+          "pcm_sha256": {
+            "type": "string"
+          },
+          "peaks": {
+            "$ref": "#/$defs/Peaks"
+          },
+          "seconds": {
+            "$ref": "#/$defs/MeasureTimings"
+          }
+        },
+        "required": [
+          "pcm_sha256",
+          "loudness",
+          "clipping",
+          "peaks",
+          "bands",
+          "fingerprint",
+          "bpm",
+          "key",
+          "seconds"
+        ]
+      },
+      "Mp4Facts": {
+        "type": "object",
+        "properties": {
+          "edit_list": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Edit"
+            }
+          },
+          "faststart": {
+            "type": "boolean"
+          },
+          "media_timescale": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "movie_timescale": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "packet_frames": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "packets": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "pre_skip": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        },
+        "required": [
+          "faststart",
+          "movie_timescale",
+          "media_timescale",
+          "edit_list",
+          "packets",
+          "packet_frames"
+        ]
+      },
+      "OutputFile": {
+        "type": "object",
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "bytes",
+          "sha256"
+        ]
+      },
+      "Peaks": {
+        "type": "object",
+        "properties": {
+          "analyzer": {
+            "type": "string"
+          },
+          "file": {
+            "$ref": "#/$defs/OutputFile"
+          },
+          "overview": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "pairs": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "analyzer",
+          "file",
+          "pairs",
+          "overview"
+        ]
+      },
+      "Reading": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "const": "value"
+              },
+              "value": {
+                "type": "number",
+                "format": "double"
+              }
+            },
+            "required": [
+              "state",
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "$ref": "#/$defs/Absence"
+              },
+              "state": {
+                "type": "string",
+                "const": "absent"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ]
+          }
+        ]
+      },
+      "RefusalCode": {
+        "type": "string",
+        "enum": [
+          "too_large",
+          "unsupported_format",
+          "lossy_codec",
+          "too_many_channels",
+          "sample_rate_too_low",
+          "sample_rate_too_high",
+          "bit_depth_too_low",
+          "too_long",
+          "decode_too_slow",
+          "truncated",
+          "corrupt",
+          "empty"
+        ]
+      },
+      "RefusalCodeNotice": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "$ref": "#/$defs/RefusalCode"
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "detail"
+        ]
+      },
+      "Report": {
+        "type": "object",
+        "properties": {
+          "bits_per_sample": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "channels": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 0
+          },
+          "claimed_frames": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "codec": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "container": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "decode_cpu_seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "decode_seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "decoded_frames": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "marker": {
+            "type": "string"
+          },
+          "md5": {
+            "$ref": "#/$defs/Md5"
+          },
+          "pcm_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "peak_dbfs": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Reading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sample_format": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SampleFormat"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sample_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0
+          },
+          "stopped_by": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Stop"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trailing_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "unopened": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Unopened"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "bytes",
+          "marker",
+          "decoded_frames",
+          "md5",
+          "decode_seconds",
+          "decode_cpu_seconds"
+        ]
+      },
+      "Resampled": {
+        "type": "object",
+        "properties": {
+          "from_rate": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "peak_dbfs": {
+            "$ref": "#/$defs/Reading"
+          }
+        },
+        "required": [
+          "from_rate",
+          "peak_dbfs"
+        ]
+      },
+      "SampleFormat": {
+        "type": "string",
+        "enum": [
+          "int",
+          "f32",
+          "f64"
+        ]
+      },
+      "Stability": {
+        "type": "object",
+        "properties": {
+          "drift_bpm": {
+            "type": "number",
+            "format": "double"
+          },
+          "inlier_share": {
+            "type": "number",
+            "format": "double"
+          },
+          "window_spread_bpm": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "window_spread_bpm",
+          "drift_bpm",
+          "inlier_share"
+        ]
+      },
+      "Stop": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "const": "frame_limit"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "const": "decode_budget"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "const": "non_finite_sample"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string",
+                "const": "end_of_file"
+              }
+            },
+            "required": [
+              "reason",
+              "detail"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string",
+                "const": "decode_error"
+              }
+            },
+            "required": [
+              "reason",
+              "detail"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string",
+                "const": "panicked"
+              }
+            },
+            "required": [
+              "reason",
+              "detail"
+            ]
+          }
+        ]
+      },
+      "Stream": {
+        "type": "object",
+        "properties": {
+          "average_kbps": {
+            "type": "number",
+            "format": "double"
+          },
+          "bitrate_kbps": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "channels": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "codec": {
+            "type": "string"
+          },
+          "container": {
+            "$ref": "#/$defs/Mp4Facts"
+          },
+          "decoded": {
+            "$ref": "#/$defs/StreamDecoded"
+          },
+          "edit_list_agrees": {
+            "type": "boolean"
+          },
+          "encoder": {
+            "type": "string"
+          },
+          "encoder_delay": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "file": {
+            "$ref": "#/$defs/OutputFile"
+          },
+          "filter": {
+            "type": "string"
+          },
+          "input_frames": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "sample_rate": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "seconds": {
+            "$ref": "#/$defs/StreamTimings"
+          },
+          "valid_frames": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "file",
+          "codec",
+          "encoder",
+          "filter",
+          "bitrate_kbps",
+          "average_kbps",
+          "sample_rate",
+          "channels",
+          "input_frames",
+          "encoder_delay",
+          "valid_frames",
+          "container",
+          "edit_list_agrees",
+          "decoded",
+          "seconds"
+        ]
+      },
+      "StreamDecoded": {
+        "type": "object",
+        "properties": {
+          "decoder": {
+            "type": "string"
+          },
+          "integrated_lufs": {
+            "$ref": "#/$defs/Reading"
+          },
+          "raw_frames": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "sample_peak_dbfs": {
+            "$ref": "#/$defs/Reading"
+          },
+          "true_peak_analyzer": {
+            "type": "string"
+          },
+          "true_peak_dbtp": {
+            "$ref": "#/$defs/Reading"
+          }
+        },
+        "required": [
+          "decoder",
+          "raw_frames",
+          "integrated_lufs",
+          "sample_peak_dbfs",
+          "true_peak_dbtp",
+          "true_peak_analyzer"
+        ]
+      },
+      "StreamPolicy": {
+        "type": "object",
+        "properties": {
+          "bitrate_kbps": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "compression_level": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "frame_ms": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "sample_rate": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "soxr_cutoff": {
+            "type": "number",
+            "format": "double"
+          },
+          "soxr_precision": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "sample_rate",
+          "soxr_precision",
+          "soxr_cutoff",
+          "bitrate_kbps",
+          "frame_ms",
+          "compression_level"
+        ]
+      },
+      "StreamTimings": {
+        "type": "object",
+        "properties": {
+          "encode": {
+            "type": "number",
+            "format": "double"
+          },
+          "measure": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "encode",
+          "measure"
+        ]
+      },
+      "Tool": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "version"
+        ]
+      },
+      "Unopened": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string",
+                "const": "unknown_format"
+              }
+            },
+            "required": [
+              "reason",
+              "detail"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "const": "no_audio_track"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "const": "no_codec_parameters"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "const": "lossy_codec"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string",
+                "const": "no_decoder"
+              }
+            },
+            "required": [
+              "reason",
+              "detail"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string",
+                "const": "panicked"
+              }
+            },
+            "required": [
+              "reason",
+              "detail"
+            ]
+          }
+        ]
+      },
+      "WarningCode": {
+        "type": "string",
+        "enum": [
+          "mono",
+          "checksum_absent",
+          "truncated_tail",
+          "gain_reduced",
+          "resolution_reduced",
+          "clipping",
+          "near_silent"
+        ]
+      },
+      "WarningCodeNotice": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "$ref": "#/$defs/WarningCode"
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "detail"
+        ]
+      }
+    }
+  },
+  "album": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "AlbumManifest",
+    "type": "object",
+    "properties": {
+      "album": {
+        "$ref": "#/$defs/Album"
+      },
+      "schema_version": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
+      },
+      "tool": {
+        "$ref": "#/$defs/Tool"
+      }
+    },
+    "required": [
+      "schema_version",
+      "tool",
+      "album"
+    ],
+    "$defs": {
+      "Absence": {
+        "type": "string",
+        "enum": [
+          "digital_silence",
+          "below_absolute_gate",
+          "shorter_than_gating_block",
+          "shorter_than_short_term_block"
+        ]
+      },
+      "Album": {
+        "type": "object",
+        "properties": {
+          "integrated_lufs": {
+            "$ref": "#/$defs/Reading"
+          },
+          "range_lu": {
+            "$ref": "#/$defs/Reading"
+          },
+          "sample_peak_dbfs": {
+            "$ref": "#/$defs/Reading"
+          },
+          "tracks": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "true_peak_dbtp": {
+            "$ref": "#/$defs/Reading"
+          }
+        },
+        "required": [
+          "tracks",
+          "integrated_lufs",
+          "range_lu",
+          "sample_peak_dbfs",
+          "true_peak_dbtp"
+        ]
+      },
+      "Reading": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "const": "value"
+              },
+              "value": {
+                "type": "number",
+                "format": "double"
+              }
+            },
+            "required": [
+              "state",
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "$ref": "#/$defs/Absence"
+              },
+              "state": {
+                "type": "string",
+                "const": "absent"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ]
+          }
+        ]
+      },
+      "Tool": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "version"
+        ]
+      }
+    }
+  },
+  "derive": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "DeriveManifest",
+    "type": "object",
+    "properties": {
+      "downloads": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/Download"
+        }
+      },
+      "encode_seconds": {
+        "type": "number",
+        "format": "double"
+      },
+      "recipe": {
+        "$ref": "#/$defs/DerivePolicy"
+      },
+      "replaygain": {
+        "$ref": "#/$defs/ReplayGain"
+      },
+      "schema_version": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
+      },
+      "seconds": {
+        "type": "number",
+        "format": "double"
+      },
+      "tool": {
+        "$ref": "#/$defs/Tool"
+      }
+    },
+    "required": [
+      "schema_version",
+      "tool",
+      "recipe",
+      "downloads",
+      "replaygain",
+      "encode_seconds",
+      "seconds"
+    ],
+    "$defs": {
+      "DerivePolicy": {
+        "type": "object",
+        "properties": {
+          "cover_max_bytes": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "mp3_bitrate_kbps": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "mp3_quality": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "mp3_bitrate_kbps",
+          "mp3_quality",
+          "cover_max_bytes"
+        ]
+      },
+      "Download": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "$ref": "#/$defs/OutputFile"
+          },
+          "format": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "format",
+          "file"
+        ]
+      },
+      "OutputFile": {
+        "type": "object",
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "bytes",
+          "sha256"
+        ]
+      },
+      "ReplayGain": {
+        "type": "object",
+        "properties": {
+          "album_gain": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "album_peak": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "track_gain": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "track_peak": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Tool": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "version"
+        ]
+      }
+    }
+  },
+  "derive_job": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Job",
+    "type": "object",
+    "properties": {
+      "album_loudness": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Loudness"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "cover": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Cover"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "tags": {
+        "$ref": "#/$defs/Tags"
+      },
+      "track_loudness": {
+        "$ref": "#/$defs/Loudness"
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "tags",
+      "track_loudness"
+    ],
+    "$defs": {
+      "Absence": {
+        "type": "string",
+        "enum": [
+          "digital_silence",
+          "below_absolute_gate",
+          "shorter_than_gating_block",
+          "shorter_than_short_term_block"
+        ]
+      },
+      "Cover": {
+        "type": "object",
+        "properties": {
+          "height": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "path": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "width",
+          "height"
+        ]
+      },
+      "Loudness": {
+        "type": "object",
+        "properties": {
+          "integrated_lufs": {
+            "$ref": "#/$defs/Reading"
+          },
+          "true_peak_dbtp": {
+            "$ref": "#/$defs/Reading"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "integrated_lufs",
+          "true_peak_dbtp"
+        ]
+      },
+      "Reading": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "const": "value"
+              },
+              "value": {
+                "type": "number",
+                "format": "double"
+              }
+            },
+            "required": [
+              "state",
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "$ref": "#/$defs/Absence"
+              },
+              "state": {
+                "type": "string",
+                "const": "absent"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ]
+          }
+        ]
+      },
+      "Tags": {
+        "type": "object",
+        "properties": {
+          "album": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "album_artist": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "artist": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "catalog_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "disc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "default": null,
+            "minimum": 0
+          },
+          "disc_total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "default": null,
+            "minimum": 0
+          },
+          "genre": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "isrc": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "track_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "default": null,
+            "minimum": 0
+          },
+          "track_total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "default": null,
+            "minimum": 0
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "progress_event": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Event",
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "const": "stage_started"
+          },
+          "stage": {
+            "$ref": "#/$defs/Stage"
+          }
+        },
+        "required": [
+          "event",
+          "stage"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "const": "stage_finished"
+          },
+          "seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "stage": {
+            "$ref": "#/$defs/Stage"
+          }
+        },
+        "required": [
+          "event",
+          "stage",
+          "seconds"
+        ]
+      }
+    ],
+    "$defs": {
+      "Stage": {
+        "type": "string",
+        "enum": [
+          "probe",
+          "base",
+          "measure",
+          "stream",
+          "album",
+          "derive"
+        ]
+      }
+    }
+  }
+}

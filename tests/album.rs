@@ -16,7 +16,12 @@ fn values(signal: &Signal) -> Vec<f64> {
 fn measure(signal: &Signal, true_peak_dbtp: f64) -> Loudness {
     let mut meter = Meter::new(2, RATE).unwrap();
     meter.add(&values(signal)).unwrap();
-    meter.finish(Reading::Value(true_peak_dbtp), String::new())
+    meter.finish(
+        Reading::Value {
+            value: true_peak_dbtp,
+        },
+        String::new(),
+    )
 }
 
 // Through JSON, as etherloom stores and returns it
@@ -40,7 +45,7 @@ fn a_single_track_album_reads_as_the_track() {
     assert_eq!(album.integrated_lufs, track.integrated_lufs);
     assert_eq!(album.range_lu, track.range_lu);
     assert_eq!(album.sample_peak_dbfs, track.sample_peak_dbfs);
-    assert_eq!(album.true_peak_dbtp, Reading::Value(-5.5));
+    assert_eq!(album.true_peak_dbtp, Reading::Value { value: -5.5 });
 }
 
 #[test]
@@ -64,5 +69,5 @@ fn merged_histograms_read_as_the_joined_recording() {
             "{label}: merged {merged:.3}, joined {whole:.3}"
         );
     }
-    assert_eq!(album.true_peak_dbtp, Reading::Value(-2.0));
+    assert_eq!(album.true_peak_dbtp, Reading::Value { value: -2.0 });
 }

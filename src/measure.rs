@@ -4,21 +4,24 @@ pub mod musical;
 mod peaks;
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::io;
+use std::path::Path;
 use std::thread;
 use std::time::Instant;
 
+use schemars::JsonSchema;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::commit::commit;
+use crate::notice::{Notice, Warning, WarningCode};
+use crate::output::{OutputFile, hex};
 use crate::policy::AnalyzerPolicy;
-use crate::probe::{self, Notice, Report};
+use crate::probe::{self, Report};
 use crate::subprocess::{self, run, run_piped};
 
-use loudness::{Loudness, Meter, Reading};
+use loudness::{Absence, Loudness, Meter, Reading};
 use musical::{Bpm, Key};
 
 const FFMPEG: &str = "ffmpeg";
@@ -30,6 +33,9 @@ const CLIP_RUN: u32 = 3;
 // Audibility follows density; an estimate until the deferred listening test
 const CLIP_RUNS_PER_MINUTE: f64 = 10.0;
 const LONGEST_COUNTED_RUN: u32 = 64;
+const PEAKS_FILE: &str = "peaks.dat";
+const BANDS_FILE: &str = "bands.bin";
+const FINGERPRINT_FILE: &str = "fingerprint.json";
 
 // 4x can miss a peak near Nyquist by 0.1 dB
 pub(crate) fn true_peak_chain(rate: u32) -> String {
@@ -41,17 +47,19 @@ pub(crate) fn true_peak_chain(rate: u32) -> String {
 
 // astats logs its summary at info level; silence reads `-inf`, which does not parse
 pub(crate) fn true_peak_reading(log: &str) -> Reading {
-    log.lines()
+    let value = log
+        .lines()
         .filter_map(|line| line.split("Peak level dB:").nth(1))
         .next_back()
         .and_then(|value| value.trim().parse::<f64>().ok())
-        .filter(|value| value.is_finite())
-        .map_or(Reading::Absent("digital silence"), Reading::Value)
+        .filter(|value| value.is_finite());
+    Reading::from_value(value, Absence::DigitalSilence)
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub(crate) struct Measurements {
-    pub(crate) input_sha256: String,
+    // In probe's layout, so a passthrough base can be checked against the upload
+    pub(crate) pcm_sha256: String,
     pub(crate) loudness: Loudness,
     pub(crate) clipping: Clipping,
     pub(crate) peaks: Peaks,
@@ -59,11 +67,10 @@ pub(crate) struct Measurements {
     pub(crate) fingerprint: Fingerprint,
     pub(crate) bpm: Bpm,
     pub(crate) key: Key,
-    pub(crate) warnings: Vec<Notice>,
     pub(crate) seconds: Timings,
 }
 
-#[derive(Serialize, Default)]
+#[derive(Serialize, JsonSchema, Default)]
 pub(crate) struct Clipping {
     pub(crate) run_threshold: u32,
     pub(crate) runs: u64,
@@ -71,6 +78,7 @@ pub(crate) struct Clipping {
     pub(crate) clipped_samples: u64,
     pub(crate) run_lengths: BTreeMap<u32, u64>,
     #[serde(skip)]
+    #[schemars(skip)]
     open_runs: Vec<u32>,
 }
 
@@ -116,38 +124,46 @@ impl Clipping {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub(crate) struct Peaks {
     pub(crate) analyzer: String,
-    pub(crate) path: PathBuf,
+    pub(crate) file: OutputFile,
     pub(crate) pairs: usize,
     pub(crate) overview: Vec<f64>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub(crate) struct Bands {
     pub(crate) analyzer: String,
-    pub(crate) path: PathBuf,
+    pub(crate) file: OutputFile,
     pub(crate) frames: usize,
 }
 
-#[derive(Serialize)]
-#[serde(untagged)]
+#[derive(Serialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub(crate) enum Fingerprint {
     Value {
         analyzer: String,
         algorithm: u32,
-        path: PathBuf,
+        file: OutputFile,
         duration_seconds: f64,
         items: usize,
     },
     Absent {
         analyzer: String,
-        absent: &'static str,
+        reason: FingerprintAbsence,
     },
 }
 
-#[derive(Serialize, Default)]
+#[derive(Serialize, JsonSchema, Clone, Copy, Debug)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FingerprintAbsence {
+    // Shorter than one fingerprint item
+    TooShort,
+}
+
+#[derive(Serialize, JsonSchema, Default)]
+#[schemars(rename = "MeasureTimings")]
 pub(crate) struct Timings {
     pub(crate) decode_loudness_bands: f64,
     pub(crate) peaks: f64,
@@ -156,40 +172,14 @@ pub(crate) struct Timings {
     pub(crate) total: f64,
 }
 
-fn notice(code: &'static str, detail: String) -> Notice {
-    Notice { code, detail }
-}
-
-pub(crate) fn file_sha256(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut chunk = vec![0_u8; 1 << 20];
-    loop {
-        let read = file.read(&mut chunk)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(chunk.get(..read).unwrap_or_default());
-    }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .flat_map(|byte| [byte >> 4, byte & 0xf])
-        .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
-        .collect())
-}
-
 pub(crate) fn measure(
     base: &Path,
     out: &Path,
     analyzers: &AnalyzerPolicy,
-) -> io::Result<Measurements> {
+) -> io::Result<(Measurements, Vec<Warning>)> {
     let started = Instant::now();
-    let input_sha256 = file_sha256(base)?;
     let base_arg = base.to_string_lossy().into_owned();
-    let dat_path = out.join("peaks.dat");
-    let bands_path = out.join("bands.bin");
-    let fingerprint_path = out.join("fingerprint.json");
+    let dat_path = out.join(PEAKS_FILE);
 
     let (decoded, peaks, fingerprint, musical) = thread::scope(|scope| {
         let musical = scope.spawn(|| {
@@ -218,43 +208,48 @@ pub(crate) fn measure(
                 .unwrap_or_else(|_| Err(io::Error::other("bpm and key thread panicked"))),
         )
     });
-    let (meter, clipping, levels, rate, true_peak, decode_seconds) = decoded?;
+    let decoded = decoded?;
     let (amplitudes, peaks_seconds) = peaks?;
     let (fingerprint_run, fingerprint_seconds) = fingerprint?;
     let ((bpm, key), bpm_key_seconds) = musical?;
 
-    commit(&bands_path, &bands::file(&levels, rate))?;
-    let fingerprint = fingerprint_reading(&fingerprint_run, fingerprint_path)?;
+    commit(
+        &out.join(BANDS_FILE),
+        &bands::file(&decoded.levels, decoded.rate),
+    )?;
+    let fingerprint = fingerprint_reading(&fingerprint_run, out)?;
     let ffmpeg = subprocess::version(FFMPEG, "-version");
-    let loudness = meter.finish(true_peak, format!("{ffmpeg}, soxr 8x"));
-    let warnings = warnings(&clipping, &loudness);
-    Ok(Measurements {
-        input_sha256,
+    let loudness = decoded
+        .meter
+        .finish(decoded.true_peak, format!("{ffmpeg}, soxr 8x"));
+    let warnings = warnings(&decoded.clipping, &loudness);
+    let measurements = Measurements {
+        pcm_sha256: decoded.pcm_sha256,
         loudness,
-        clipping,
+        clipping: decoded.clipping,
         peaks: Peaks {
             analyzer: subprocess::version(AUDIOWAVEFORM, "--version"),
-            path: dat_path,
+            file: OutputFile::read(out, PEAKS_FILE)?,
             pairs: amplitudes.len(),
             overview: peaks::overview(&amplitudes),
         },
         bands: Bands {
             analyzer: ffmpeg,
-            path: bands_path,
-            frames: levels.len() / bands::BAND_COUNT,
+            file: OutputFile::read(out, BANDS_FILE)?,
+            frames: decoded.levels.len() / bands::BAND_COUNT,
         },
         fingerprint,
         bpm,
         key,
-        warnings,
         seconds: Timings {
-            decode_loudness_bands: decode_seconds,
+            decode_loudness_bands: decoded.seconds,
             peaks: peaks_seconds,
             fingerprint: fingerprint_seconds,
             bpm_key: bpm_key_seconds,
             total: started.elapsed().as_secs_f64(),
         },
-    })
+    };
+    Ok((measurements, warnings))
 }
 
 fn peaks_pass(base_arg: &str, dat_path: &Path) -> io::Result<(Vec<f64>, f64)> {
@@ -271,12 +266,12 @@ fn peaks_pass(base_arg: &str, dat_path: &Path) -> io::Result<(Vec<f64>, f64)> {
     Ok((amplitudes, started.elapsed().as_secs_f64()))
 }
 
-fn fingerprint_reading(finished: &subprocess::Finished, path: PathBuf) -> io::Result<Fingerprint> {
+fn fingerprint_reading(finished: &subprocess::Finished, out: &Path) -> io::Result<Fingerprint> {
     let analyzer = subprocess::version(FPCALC, "-version");
     if !finished.succeeded && finished.stderr.contains("Empty fingerprint") {
         return Ok(Fingerprint::Absent {
             analyzer,
-            absent: "too short for one fingerprint item",
+            reason: FingerprintAbsence::TooShort,
         });
     }
     if !finished.succeeded {
@@ -287,11 +282,11 @@ fn fingerprint_reading(finished: &subprocess::Finished, path: PathBuf) -> io::Re
     }
     let parsed: serde_json::Value =
         serde_json::from_slice(&finished.stdout).map_err(io::Error::other)?;
-    commit(&path, &finished.stdout)?;
+    commit(&out.join(FINGERPRINT_FILE), &finished.stdout)?;
     Ok(Fingerprint::Value {
         analyzer,
         algorithm: CHROMAPRINT_ALGORITHM,
-        path,
+        file: OutputFile::read(out, FINGERPRINT_FILE)?,
         duration_seconds: parsed
             .get("duration")
             .and_then(serde_json::Value::as_f64)
@@ -303,11 +298,11 @@ fn fingerprint_reading(finished: &subprocess::Finished, path: PathBuf) -> io::Re
     })
 }
 
-fn warnings(clipping: &Clipping, loudness: &Loudness) -> Vec<Notice> {
+fn warnings(clipping: &Clipping, loudness: &Loudness) -> Vec<Warning> {
     let mut warnings = Vec::new();
     if clipping.runs_per_minute >= CLIP_RUNS_PER_MINUTE {
-        warnings.push(notice(
-            "clipping",
+        warnings.push(Notice::new(
+            WarningCode::Clipping,
             format!(
                 "{} runs of {CLIP_RUN}+ samples at full scale, {:.1} a minute",
                 clipping.runs, clipping.runs_per_minute
@@ -315,16 +310,29 @@ fn warnings(clipping: &Clipping, loudness: &Loudness) -> Vec<Notice> {
         ));
     }
     match loudness.sample_peak_dbfs {
-        Reading::Value(peak) if peak < NEAR_SILENT_DBFS => {
-            warnings.push(notice("near_silent", format!("peak {peak:.1} dBFS")));
+        Reading::Value { value } if value < NEAR_SILENT_DBFS => {
+            warnings.push(Notice::new(
+                WarningCode::NearSilent,
+                format!("peak {value:.1} dBFS"),
+            ));
         }
-        Reading::Absent(_) => warnings.push(notice("near_silent", "digital silence".to_owned())),
-        Reading::Value(_) => {}
+        Reading::Absent { .. } => {
+            warnings.push(Notice::new(WarningCode::NearSilent, "digital silence"));
+        }
+        Reading::Value { .. } => {}
     }
     warnings
 }
 
-type Decoded = (Meter, Clipping, Vec<u8>, u32, Reading, f64);
+struct Decoded {
+    meter: Meter,
+    clipping: Clipping,
+    levels: Vec<u8>,
+    rate: u32,
+    true_peak: Reading,
+    pcm_sha256: String,
+    seconds: f64,
+}
 
 fn decode_pass(base: &Path) -> io::Result<Decoded> {
     let started = Instant::now();
@@ -376,6 +384,7 @@ fn decode_pass(base: &Path) -> io::Result<Decoded> {
     ]
     .map(str::to_owned);
     let mut frames = 0_u64;
+    let mut hasher = Sha256::new();
     let (levels, log) = run_piped(
         FFMPEG,
         &args,
@@ -383,18 +392,22 @@ fn decode_pass(base: &Path) -> io::Result<Decoded> {
             let mut wide: Vec<i32> = Vec::new();
             let mut floats: Vec<f64> = Vec::new();
             let mut bytes: Vec<u8> = Vec::new();
+            let mut wide_bytes: Vec<u8> = Vec::new();
             while let Some(buffer) = source.next_buffer().map_err(io::Error::other)? {
                 crate::cancel::check()?;
                 buffer.copy_to_vec_interleaved(&mut wide);
                 frames += (wide.len() / channels) as u64;
                 floats.clear();
                 bytes.clear();
+                wide_bytes.clear();
                 for (index, sample) in wide.iter().enumerate() {
+                    wide_bytes.extend_from_slice(&sample.to_le_bytes());
                     let narrow = i16::try_from(sample >> 16).unwrap_or_default();
                     clipping.sample(index % channels, narrow);
                     floats.push(f64::from(narrow) / 32_768.0);
                     bytes.extend_from_slice(&narrow.to_le_bytes());
                 }
+                hasher.update(&wide_bytes);
                 meter.add(&floats).map_err(io::Error::other)?;
                 stdin.write_all(&bytes)?;
             }
@@ -403,13 +416,13 @@ fn decode_pass(base: &Path) -> io::Result<Decoded> {
         bands::reduce,
     )?;
     clipping.finish(frames, rate);
-    let true_peak = true_peak_reading(&log);
-    Ok((
+    Ok(Decoded {
         meter,
         clipping,
         levels,
         rate,
-        true_peak,
-        started.elapsed().as_secs_f64(),
-    ))
+        true_peak: true_peak_reading(&log),
+        pcm_sha256: hex(&hasher.finalize()),
+        seconds: started.elapsed().as_secs_f64(),
+    })
 }

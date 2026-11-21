@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 
 use ebur128::{EbuR128, Mode};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 const BINS: usize = 1000;
@@ -16,7 +17,8 @@ pub(crate) struct Histogram {
     counts: Box<[u64; BINS]>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "Histogram")]
 struct SparseHistogram {
     lowest_lufs: f64,
     bin_lu: f64,
@@ -283,37 +285,42 @@ impl Meter {
     }
 
     #[must_use]
-    pub fn finish(&self, true_peak_dbtp: Reading, true_peak_analyzer: String) -> Loudness {
+    pub fn integrated(&self) -> Reading {
+        if self.frames < GATING_BLOCKS * self.block_frames {
+            return Reading::absent(Absence::ShorterThanGatingBlock);
+        }
+        Reading::from_value(self.gating.integrated(), Absence::BelowAbsoluteGate)
+    }
+
+    #[must_use]
+    pub fn range(&self) -> Reading {
+        if self.frames < SHORT_TERM_BLOCKS as u64 * self.block_frames {
+            return Reading::absent(Absence::ShorterThanShortTermBlock);
+        }
+        Reading::from_value(self.short_term.range(), Absence::BelowAbsoluteGate)
+    }
+
+    #[must_use]
+    pub fn sample_peak(&self) -> Reading {
         let channels = u32::try_from(self.channels).unwrap_or(0);
-        let peak = |read: &dyn Fn(u32) -> Result<f64, ebur128::Error>| {
-            let linear = (0..channels)
-                .filter_map(|channel| read(channel).ok())
-                .fold(0.0_f64, f64::max);
-            (linear > 0.0).then(|| 20.0 * linear.log10())
-        };
-        let seconds = |blocks: u64| self.frames >= blocks * self.block_frames;
-        let integrated = if seconds(GATING_BLOCKS) {
-            self.gating.integrated().map_or(
-                Reading::Absent("no block above the absolute gate"),
-                Reading::Value,
-            )
-        } else {
-            Reading::Absent("shorter than 0.4 s")
-        };
-        let range = if seconds(SHORT_TERM_BLOCKS as u64) {
-            self.short_term.range().map_or(
-                Reading::Absent("no block above the absolute gate"),
-                Reading::Value,
-            )
-        } else {
-            Reading::Absent("shorter than 3 s")
-        };
+        let linear = (0..channels)
+            .filter_map(|channel| self.inner.sample_peak(channel).ok())
+            .fold(0.0_f64, f64::max);
+        if linear > 0.0 {
+            return Reading::Value {
+                value: 20.0 * linear.log10(),
+            };
+        }
+        Reading::absent(Absence::DigitalSilence)
+    }
+
+    #[must_use]
+    pub fn finish(&self, true_peak_dbtp: Reading, true_peak_analyzer: String) -> Loudness {
         Loudness {
             analyzer: "ebur128 0.1.11",
-            integrated_lufs: integrated,
-            range_lu: range,
-            sample_peak_dbfs: peak(&|channel| self.inner.sample_peak(channel))
-                .map_or(Reading::Absent("digital silence"), Reading::Value),
+            integrated_lufs: self.integrated(),
+            range_lu: self.range(),
+            sample_peak_dbfs: self.sample_peak(),
             true_peak_dbtp,
             true_peak_analyzer,
             gating_histogram: self.gating.clone(),
@@ -322,24 +329,46 @@ impl Meter {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-#[serde(untagged)]
+// Tagged, so a reading that is absent says why rather than reading as a number or `null`
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub enum Reading {
-    Value(f64),
-    Absent(&'static str),
+    Value { value: f64 },
+    Absent { reason: Absence },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Absence {
+    DigitalSilence,
+    BelowAbsoluteGate,
+    // Under 0.4 s
+    ShorterThanGatingBlock,
+    // Under 3 s
+    ShorterThanShortTermBlock,
 }
 
 impl Reading {
     #[must_use]
+    pub fn absent(reason: Absence) -> Self {
+        Self::Absent { reason }
+    }
+
+    #[must_use]
+    pub fn from_value(value: Option<f64>, otherwise: Absence) -> Self {
+        value.map_or(Self::absent(otherwise), |value| Self::Value { value })
+    }
+
+    #[must_use]
     pub fn value(self) -> Option<f64> {
         match self {
-            Self::Value(value) => Some(value),
-            Self::Absent(_) => None,
+            Self::Value { value } => Some(value),
+            Self::Absent { .. } => None,
         }
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct Loudness {
     pub(crate) analyzer: &'static str,
     pub integrated_lufs: Reading,
@@ -347,6 +376,8 @@ pub struct Loudness {
     pub sample_peak_dbfs: Reading,
     pub true_peak_dbtp: Reading,
     pub(crate) true_peak_analyzer: String,
+    #[schemars(with = "SparseHistogram")]
     pub(crate) gating_histogram: Histogram,
+    #[schemars(with = "SparseHistogram")]
     pub(crate) short_term_histogram: Histogram,
 }

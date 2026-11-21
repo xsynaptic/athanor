@@ -38,12 +38,18 @@ pub enum Kind {
     },
     // Refused by design while Symphonia reads only RIFF
     Rf64,
+    // A state only a real decode reaches; `code` is the refusal or warning probe gives it
+    Flagged {
+        code: &'static str,
+    },
 }
 
 #[derive(Clone, Copy)]
 enum Container {
     Wav(Header),
     Rf64,
+    WavMp3,
+    WavAlaw,
     Aiff(AiffContainer),
     Flac,
     M4a(Encoding),
@@ -64,6 +70,7 @@ enum Content {
     Silence,
     ClippedSquare,
     DcOffset,
+    Empty,
 }
 
 #[derive(Clone, Copy)]
@@ -73,6 +80,15 @@ enum Alteration {
     ClaimedLength,
     Truncate,
     ShortTail(Tail),
+    // A byte inside a mid-stream frame inverted, so its CRC fails
+    DamagedFrame,
+    Md5(Md5Alteration),
+}
+
+#[derive(Clone, Copy)]
+enum Md5Alteration {
+    Unset,
+    Wrong,
 }
 
 #[derive(Clone, Copy)]
@@ -92,6 +108,7 @@ struct Spec {
     channels: u16,
     content: Content,
     alteration: Alteration,
+    flagged: Option<&'static str>,
 }
 
 const fn spec(name: &'static str, container: Container, format: Format) -> Spec {
@@ -103,6 +120,7 @@ const fn spec(name: &'static str, container: Container, format: Format) -> Spec 
         channels: 2,
         content: Content::Sine,
         alteration: Alteration::None,
+        flagged: None,
     }
 }
 
@@ -114,8 +132,16 @@ const fn at_rate(spec: Spec, sample_rate: u32) -> Spec {
 }
 
 const fn mono(spec: Spec) -> Spec {
+    with_channels(spec, 1)
+}
+
+const fn with_channels(spec: Spec, channels: u16) -> Spec {
+    Spec { channels, ..spec }
+}
+
+const fn flagged(spec: Spec, code: &'static str) -> Spec {
     Spec {
-        channels: 1,
+        flagged: Some(code),
         ..spec
     }
 }
@@ -128,6 +154,7 @@ const fn altered(spec: Spec, alteration: Alteration) -> Spec {
     Spec { alteration, ..spec }
 }
 
+const U8: Format = Format::Int(8);
 const S16: Format = Format::Int(16);
 const S24: Format = Format::Int(24);
 const S32: Format = Format::Int(32);
@@ -209,6 +236,45 @@ const SPECS: &[Spec] = &[
         spec("dc-offset.flac", Container::Flac, S16),
         Content::DcOffset,
     ),
+    flagged(spec("wav-u8.wav", WAV, U8), "bit_depth_too_low"),
+    flagged(
+        with_content(
+            with_channels(spec("wav-3ch-s16.wav", WAV, S16), 3),
+            Content::Silence,
+        ),
+        "too_many_channels",
+    ),
+    flagged(
+        with_content(spec("wav-empty.wav", WAV, S16), Content::Empty),
+        "empty",
+    ),
+    // Symphonia's WAV reader knows no MP3 format tag, so this never reaches the lossy check
+    flagged(
+        spec("wav-mp3.wav", Container::WavMp3, S16),
+        "unsupported_format",
+    ),
+    flagged(spec("wav-alaw.wav", Container::WavAlaw, S16), "lossy_codec"),
+    flagged(
+        altered(
+            spec("flac-damaged-frame.flac", Container::Flac, S16),
+            Alteration::DamagedFrame,
+        ),
+        "corrupt",
+    ),
+    flagged(
+        altered(
+            spec("flac-md5-mismatch.flac", Container::Flac, S16),
+            Alteration::Md5(Md5Alteration::Wrong),
+        ),
+        "corrupt",
+    ),
+    flagged(
+        altered(
+            spec("flac-md5-unset.flac", Container::Flac, S16),
+            Alteration::Md5(Md5Alteration::Unset),
+        ),
+        "checksum_absent",
+    ),
 ];
 
 // Kinds come without building, so a test builds only the fixtures it checks
@@ -228,16 +294,21 @@ impl Spec {
     fn build(&self) -> Result<Fixture, Error> {
         if matches!(
             self.alteration,
-            Alteration::ClaimedLength | Alteration::ShortTail(_)
+            Alteration::ClaimedLength
+                | Alteration::ShortTail(_)
+                | Alteration::DamagedFrame
+                | Alteration::Md5(_)
         ) && !matches!(self.container, Container::Flac)
         {
-            return Err("only FLAC fixtures can claim a false length".into());
+            return Err("only FLAC fixtures carry a length claim, frame CRCs and an MD5".into());
         }
         let pcm = self.pcm()?;
 
         let mut bytes = match self.container {
             Container::Wav(header) => wav::riff(&pcm, header)?,
             Container::Rf64 => wav::rf64(&pcm)?,
+            Container::WavMp3 => wav::mp3(&pcm)?,
+            Container::WavAlaw => wav::alaw(&pcm)?,
             Container::Aiff(container) => aiff::aiff(&pcm, container)?,
             Container::Flac => {
                 let total_frames = match self.alteration {
@@ -245,17 +316,22 @@ impl Spec {
                     Alteration::ShortTail(_) => {
                         TotalFrames::Claimed(pcm.frames() + SHORT_TAIL_FRAMES)
                     }
-                    Alteration::None | Alteration::Id3v2Prefix | Alteration::Truncate => {
-                        TotalFrames::Actual
-                    }
+                    Alteration::None
+                    | Alteration::Id3v2Prefix
+                    | Alteration::Truncate
+                    | Alteration::DamagedFrame
+                    | Alteration::Md5(_) => TotalFrames::Actual,
                 };
                 let md5 = match self.alteration {
-                    Alteration::ShortTail(Tail::WholeFrame | Tail::CutFrame) => Md5::Unset,
+                    Alteration::ShortTail(Tail::WholeFrame | Tail::CutFrame)
+                    | Alteration::Md5(Md5Alteration::Unset) => Md5::Unset,
+                    Alteration::Md5(Md5Alteration::Wrong) => Md5::Wrong,
                     Alteration::ShortTail(Tail::Md5Set)
                     | Alteration::None
                     | Alteration::Id3v2Prefix
                     | Alteration::ClaimedLength
-                    | Alteration::Truncate => Md5::Set,
+                    | Alteration::Truncate
+                    | Alteration::DamagedFrame => Md5::Set,
                 };
                 flac::flac(&pcm, total_frames, md5)?
             }
@@ -267,6 +343,11 @@ impl Spec {
         match self.alteration {
             Alteration::Truncate => bytes.truncate(bytes.len() / 2),
             Alteration::ShortTail(Tail::CutFrame) => bytes.truncate(bytes.len() - 1),
+            Alteration::DamagedFrame => {
+                let middle = bytes.len() / 2;
+                let byte = bytes.get_mut(middle).ok_or("fixture has no middle byte")?;
+                *byte = !*byte;
+            }
             Alteration::Id3v2Prefix => {
                 let mut prefixed = id3::id3v2_tag("media-ingest fixture")?;
                 prefixed.append(&mut bytes);
@@ -274,7 +355,8 @@ impl Spec {
             }
             Alteration::None
             | Alteration::ClaimedLength
-            | Alteration::ShortTail(Tail::WholeFrame | Tail::Md5Set) => {}
+            | Alteration::ShortTail(Tail::WholeFrame | Tail::Md5Set)
+            | Alteration::Md5(_) => {}
         }
 
         Ok(Fixture {
@@ -286,6 +368,9 @@ impl Spec {
     }
 
     fn kind(&self) -> Kind {
+        if let Some(code) = self.flagged {
+            return Kind::Flagged { code };
+        }
         match (self.container, self.alteration) {
             (_, Alteration::ShortTail(tail)) => Kind::ShortTail {
                 claimed_frames: seconds_to_frames(self.sample_rate, SECONDS) + SHORT_TAIL_FRAMES,
@@ -296,7 +381,13 @@ impl Spec {
                 claimed_frames: self.claimed_frames(),
             },
             (_, Alteration::Truncate) => Kind::Truncated,
-            (_, Alteration::None | Alteration::Id3v2Prefix) => Kind::Valid,
+            (
+                _,
+                Alteration::None
+                | Alteration::Id3v2Prefix
+                | Alteration::DamagedFrame
+                | Alteration::Md5(_),
+            ) => Kind::Valid,
         }
     }
 
@@ -318,6 +409,7 @@ impl Spec {
                 Signal::clipped_square(self.sample_rate, self.channels, frames, 100.0)
             }
             Content::DcOffset => Signal::dc_offset(self.sample_rate, self.channels, frames, 0.25),
+            Content::Empty => Signal::silence(self.sample_rate, self.channels, 0),
         };
         Ok(match self.format {
             Format::Int(bits) => signal.quantize(bits)?,

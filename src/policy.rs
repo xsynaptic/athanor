@@ -1,3 +1,4 @@
+use schemars::JsonSchema;
 use serde::Serialize;
 
 pub const DEFAULT: Policy = Policy {
@@ -32,7 +33,7 @@ pub const DEFAULT: Policy = Policy {
     },
 };
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct Policy {
     pub(crate) base: BasePolicy,
     pub(crate) stream: StreamPolicy,
@@ -42,7 +43,7 @@ pub struct Policy {
 }
 
 // ffmpeg's soxr wrapper has no phase option, so soxr's linear phase is implied
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub(crate) struct BasePolicy {
     pub(crate) sample_rate: u32,
     pub(crate) soxr_precision: u32,
@@ -52,7 +53,7 @@ pub(crate) struct BasePolicy {
 }
 
 // Written out so an ffmpeg upgrade that moves a default cannot move the stream
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub(crate) struct StreamPolicy {
     pub(crate) sample_rate: u32,
     pub(crate) soxr_precision: u32,
@@ -63,7 +64,7 @@ pub(crate) struct StreamPolicy {
 }
 
 // Thread CPU time, so a congested box cannot trip it; wall-clock limits belong to the caller's job timeout
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct DecodeBudget {
     pub grace_cpu_seconds: f64,
     pub(crate) floor_realtime: f64,
@@ -80,14 +81,14 @@ impl DecodeBudget {
 }
 
 // BPM folds by octaves into [bpm_fold_low, 2 x bpm_fold_low)
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct AnalyzerPolicy {
     pub(crate) max_seconds: f64,
     pub bpm_fold_low: f64,
 }
 
 // A FLAC metadata block holds under 16 MiB, so the cover cap sits well inside it
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub(crate) struct DerivePolicy {
     pub(crate) mp3_bitrate_kbps: u32,
     pub(crate) mp3_quality: u32,

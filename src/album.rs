@@ -1,35 +1,21 @@
-use std::io;
+use std::io::{self, BufReader};
 use std::path::Path;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::measure::loudness::{Histogram, Reading};
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Stored {
-    Value(f64),
-    Absent(#[expect(dead_code, reason = "Only its presence matters")] String),
-}
-
-impl Stored {
-    fn value(&self) -> Option<f64> {
-        match self {
-            Self::Value(value) => Some(*value),
-            Self::Absent(_) => None,
-        }
-    }
-}
+use crate::caller;
+use crate::measure::loudness::{Absence, Histogram, Reading};
 
 #[derive(Deserialize)]
 pub struct TrackLoudness {
     gating_histogram: Histogram,
     short_term_histogram: Histogram,
-    sample_peak_dbfs: Stored,
-    true_peak_dbtp: Stored,
+    sample_peak_dbfs: Reading,
+    true_peak_dbtp: Reading,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct Album {
     pub(crate) tracks: usize,
     pub integrated_lufs: Reading,
@@ -47,25 +33,19 @@ pub fn album(tracks: &[TrackLoudness]) -> Album {
         gating.merge(&track.gating_histogram);
         short_term.merge(&track.short_term_histogram);
     }
-    let loudest = |read: fn(&TrackLoudness) -> &Stored| {
-        tracks
+    let loudest = |read: fn(&TrackLoudness) -> Reading| {
+        let peak = tracks
             .iter()
             .filter_map(|track| read(track).value())
-            .reduce(f64::max)
-            .map_or(Reading::Absent("digital silence"), Reading::Value)
+            .reduce(f64::max);
+        Reading::from_value(peak, Absence::DigitalSilence)
     };
     Album {
         tracks: tracks.len(),
-        integrated_lufs: gating.integrated().map_or(
-            Reading::Absent("no block above the absolute gate"),
-            Reading::Value,
-        ),
-        range_lu: short_term.range().map_or(
-            Reading::Absent("no block above the absolute gate"),
-            Reading::Value,
-        ),
-        sample_peak_dbfs: loudest(|track| &track.sample_peak_dbfs),
-        true_peak_dbtp: loudest(|track| &track.true_peak_dbtp),
+        integrated_lufs: Reading::from_value(gating.integrated(), Absence::BelowAbsoluteGate),
+        range_lu: Reading::from_value(short_term.range(), Absence::BelowAbsoluteGate),
+        sample_peak_dbfs: loudest(|track| track.sample_peak_dbfs),
+        true_peak_dbtp: loudest(|track| track.true_peak_dbtp),
     }
 }
 
@@ -80,8 +60,10 @@ struct ManifestMeasurements {
 }
 
 /// # Errors
-/// When the manifest cannot be read or carries no stored loudness
+/// `InvalidInput` when the manifest cannot be read or is not an accepted ingest's
 pub fn read_manifest(path: &Path) -> io::Result<TrackLoudness> {
-    let manifest: Manifest = serde_json::from_slice(&std::fs::read(path)?)?;
+    let file = BufReader::new(caller::open(path)?);
+    let manifest: Manifest = serde_json::from_reader(file)
+        .map_err(|error| caller::error(format!("{}: {error}", path.display())))?;
     Ok(manifest.measurements.loudness)
 }

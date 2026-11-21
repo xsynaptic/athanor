@@ -189,8 +189,8 @@ fn compare_release(
     let cover = prepare_cover(group, out)?;
     let total = tracks.len();
     let album_loudness = json!({
-        "integrated_lufs": merged.integrated_lufs.value(),
-        "true_peak_dbtp": merged.true_peak_dbtp.value(),
+        "integrated_lufs": merged.integrated_lufs,
+        "true_peak_dbtp": merged.true_peak_dbtp,
     });
     for (position, track) in tracks.iter().enumerate() {
         let loudness = &track.manifest["measurements"]["loudness"];
@@ -208,8 +208,8 @@ fn compare_release(
                 "url": "https://ektoplazm.com/",
             },
             "track_loudness": {
-                "integrated_lufs": loudness["integrated_lufs"].as_f64(),
-                "true_peak_dbtp": loudness["true_peak_dbtp"].as_f64(),
+                "integrated_lufs": loudness["integrated_lufs"],
+                "true_peak_dbtp": loudness["true_peak_dbtp"],
             },
             "album_loudness": album_loudness,
             "cover": cover,
@@ -335,8 +335,7 @@ fn joined_loudness(channels: usize) -> Result<(Reading, Reading), Failure> {
     if !child.wait()?.success() {
         return Err("ffmpeg concat decode failed".into());
     }
-    let loudness = meter.finish(Reading::Absent("not measured"), String::new());
-    Ok((loudness.integrated_lufs, loudness.range_lu))
+    Ok((meter.integrated(), meter.range()))
 }
 
 fn r128_values(log: &str) -> Value {

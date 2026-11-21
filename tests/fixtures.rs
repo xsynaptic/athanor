@@ -1,107 +1,12 @@
-use std::io::{Cursor, Write};
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use fixture_gen::ebu::{self, Expected};
-use fixture_gen::{Fixture, Kind, Pcm, Samples};
-use symphonia::core::audio::Channels;
-use symphonia::core::codecs::audio::AudioDecoderOptions;
-use symphonia::core::errors::Error as DecodeError;
-use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, TrackType};
-use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
-use symphonia::core::meta::MetadataOptions;
-
-struct Decoded {
-    sample_rate: Option<u32>,
-    channels: Option<usize>,
-    claimed_frames: Option<u64>,
-    samples: Samples,
-    stopped_by: Option<DecodeError>,
-    verified: Option<bool>,
-}
-
-// Probe failures return Err; mid-stream failures keep what decoded so truncation can be inspected
-fn decode(bytes: Vec<u8>, expected: &Pcm) -> Result<Decoded, DecodeError> {
-    let stream = MediaSourceStream::new(
-        Box::new(Cursor::new(bytes)),
-        MediaSourceStreamOptions::default(),
-    );
-    let mut format = symphonia::default::get_probe().probe(
-        &Hint::new(),
-        stream,
-        FormatOptions::default(),
-        MetadataOptions::default(),
-    )?;
-    let track = format
-        .default_track(TrackType::Audio)
-        .ok_or(DecodeError::Unsupported("no audio track"))?;
-    let track_id = track.id;
-    let claimed_frames = track.num_frames;
-    let params = track
-        .codec_params
-        .as_ref()
-        .and_then(|params| params.audio())
-        .ok_or(DecodeError::Unsupported("no audio codec parameters"))?
-        .clone();
-    let mut decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(&params, &AudioDecoderOptions::default().verify(true))?;
-
-    let mut samples = match &expected.samples {
-        Samples::Int { bits, .. } => Samples::Int {
-            bits: *bits,
-            values: Vec::new(),
-        },
-        Samples::F32(_) => Samples::F32(Vec::new()),
-        Samples::F64(_) => Samples::F64(Vec::new()),
-    };
-    let mut stopped_by = None;
-    loop {
-        let packet = match format.next_packet() {
-            Ok(Some(packet)) => packet,
-            Ok(None) => break,
-            Err(error) => {
-                stopped_by = Some(error);
-                break;
-            }
-        };
-        if packet.track_id != track_id {
-            continue;
-        }
-        let buffer = match decoder.decode(&packet) {
-            Ok(buffer) => buffer,
-            Err(error) => {
-                stopped_by = Some(error);
-                break;
-            }
-        };
-        // Symphonia widens integer samples to the top of an i32
-        match &mut samples {
-            Samples::Int { bits, values } => {
-                let mut scratch: Vec<i32> = Vec::new();
-                buffer.copy_to_vec_interleaved(&mut scratch);
-                values.extend(scratch.into_iter().map(|value| value >> (32 - *bits)));
-            }
-            Samples::F32(values) => {
-                let mut scratch: Vec<f32> = Vec::new();
-                buffer.copy_to_vec_interleaved(&mut scratch);
-                values.extend(scratch);
-            }
-            Samples::F64(values) => {
-                let mut scratch: Vec<f64> = Vec::new();
-                buffer.copy_to_vec_interleaved(&mut scratch);
-                values.extend(scratch);
-            }
-        }
-    }
-    Ok(Decoded {
-        sample_rate: params.sample_rate,
-        channels: params.channels.as_ref().map(Channels::count),
-        claimed_frames,
-        samples,
-        stopped_by,
-        verified: decoder.finalize().verify_ok,
-    })
-}
+use fixture_gen::{Fixture, Kind, Samples};
+use media_ingest::notice::RefusalCode;
+use media_ingest::policy;
+use media_ingest::probe::{Md5, Probed, Verdict};
+use sha2::{Digest, Sha256};
 
 fn fixtures_of(kind: impl Fn(Kind) -> bool) -> Result<Vec<Fixture>, fixture_gen::Error> {
     fixture_gen::entries()
@@ -110,27 +15,56 @@ fn fixtures_of(kind: impl Fn(Kind) -> bool) -> Result<Vec<Fixture>, fixture_gen:
         .collect()
 }
 
-fn same_samples(left: &Samples, right: &Samples) -> bool {
-    match (left, right) {
-        (Samples::F32(left), Samples::F32(right)) => left
-            .iter()
-            .map(|value| value.to_bits())
-            .eq(right.iter().map(|value| value.to_bits())),
-        (Samples::F64(left), Samples::F64(right)) => left
-            .iter()
-            .map(|value| value.to_bits())
-            .eq(right.iter().map(|value| value.to_bits())),
-        _ => left == right,
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Probe reads a path, so the in-memory fixture goes to a scratch file"
+)]
+fn probe(fixture: &Fixture) -> Probed {
+    let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fixtures");
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join(fixture.name);
+    std::fs::write(&path, &fixture.bytes).unwrap();
+    probe_path(&path)
+}
+
+fn probe_path(path: &Path) -> Probed {
+    media_ingest::probe::probe(path, &policy::DEFAULT).unwrap()
+}
+
+fn refusal(probed: &Probed) -> Option<RefusalCode> {
+    match &probed.verdict {
+        Verdict::Refused { refusal } => Some(refusal.code),
+        Verdict::Accepted { .. } => None,
     }
 }
 
-fn is_prefix(short: &Samples, long: &Samples) -> bool {
-    match (short, long) {
-        (Samples::Int { values: short, .. }, Samples::Int { values: long, .. }) => {
-            long.starts_with(short)
+// Probe's layout: integers at the top of an `i32`, as Symphonia widens them, and floats at their own width
+fn pcm_sha256(samples: &Samples, frames: usize, channels: u16) -> String {
+    let count = frames * usize::from(channels);
+    let mut hasher = Sha256::new();
+    match samples {
+        Samples::Int { bits, values } => {
+            for value in values.iter().take(count) {
+                hasher.update((value << (32 - bits)).to_le_bytes());
+            }
         }
-        _ => false,
+        Samples::F32(values) => {
+            for value in values.iter().take(count) {
+                hasher.update(value.to_le_bytes());
+            }
+        }
+        Samples::F64(values) => {
+            for value in values.iter().take(count) {
+                hasher.update(value.to_le_bytes());
+            }
+        }
     }
+    hasher
+        .finalize()
+        .iter()
+        .flat_map(|byte| [byte >> 4, byte & 0xf])
+        .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
+        .collect()
 }
 
 #[test]
@@ -139,27 +73,25 @@ fn valid_fixtures_decode_to_exactly_their_samples() {
     assert!(fixtures.len() > 20);
     for fixture in fixtures {
         let name = fixture.name;
-        let decoded = decode(fixture.bytes, &fixture.pcm)
-            .unwrap_or_else(|error| panic!("{name}: probe failed: {error}"));
-        assert!(
-            decoded.stopped_by.is_none(),
-            "{name}: {:?}",
-            decoded.stopped_by
-        );
-        assert_eq!(decoded.sample_rate, Some(fixture.pcm.sample_rate), "{name}");
+        let probed = probe(&fixture);
+        let report = &probed.report;
+        assert_eq!(refusal(&probed), None, "{name}");
+        assert_eq!(report.stopped_by, None, "{name}");
+        assert_eq!(report.sample_rate, Some(fixture.pcm.sample_rate), "{name}");
         assert_eq!(
-            decoded.channels,
+            report.channels,
             Some(usize::from(fixture.pcm.channels)),
             "{name}"
         );
-        assert_ne!(decoded.verified, Some(false), "{name}: checksum mismatch");
+        assert_ne!(report.md5, Md5::Mismatch, "{name}");
+        assert_eq!(report.decoded_frames, fixture.pcm.frames() as u64, "{name}");
         assert_eq!(
-            decoded.samples.count(),
-            fixture.pcm.samples.count(),
-            "{name}"
-        );
-        assert!(
-            same_samples(&decoded.samples, &fixture.pcm.samples),
+            report.pcm_sha256,
+            Some(pcm_sha256(
+                &fixture.pcm.samples,
+                fixture.pcm.frames(),
+                fixture.pcm.channels
+            )),
             "{name}: samples differ"
         );
     }
@@ -173,17 +105,18 @@ fn lying_header_decodes_to_its_real_length() {
         let Kind::LyingHeader { claimed_frames } = fixture.kind else {
             unreachable!()
         };
-        let decoded = decode(fixture.bytes, &fixture.pcm).unwrap();
+        let name = fixture.name;
+        let report = probe(&fixture).report;
+        assert_eq!(report.claimed_frames, Some(claimed_frames as u64), "{name}");
+        assert_eq!(report.decoded_frames, fixture.pcm.frames() as u64, "{name}");
         assert_eq!(
-            decoded.claimed_frames,
-            Some(claimed_frames as u64),
-            "{}",
-            fixture.name
-        );
-        assert!(
-            same_samples(&decoded.samples, &fixture.pcm.samples),
-            "{}",
-            fixture.name
+            report.pcm_sha256,
+            Some(pcm_sha256(
+                &fixture.pcm.samples,
+                fixture.pcm.frames(),
+                fixture.pcm.channels
+            )),
+            "{name}"
         );
     }
 }
@@ -194,19 +127,24 @@ fn truncated_fixtures_decode_a_strict_prefix() {
     assert!(fixtures.len() >= 2);
     for fixture in fixtures {
         let name = fixture.name;
-        let decoded = decode(fixture.bytes, &fixture.pcm).unwrap();
+        let probed = probe(&fixture);
+        let report = &probed.report;
+        assert_eq!(refusal(&probed), Some(RefusalCode::Truncated), "{name}");
         assert_eq!(
-            decoded.claimed_frames,
+            report.claimed_frames,
             Some(fixture.pcm.frames() as u64),
             "{name}"
         );
-        assert!(
-            decoded.samples.count() < fixture.pcm.samples.count(),
-            "{name}: not short"
-        );
-        assert!(decoded.samples.count() > 0, "{name}: nothing decoded");
-        assert!(
-            is_prefix(&decoded.samples, &fixture.pcm.samples),
+        let decoded = usize::try_from(report.decoded_frames).unwrap();
+        assert!(decoded < fixture.pcm.frames(), "{name}: not short");
+        assert!(decoded > 0, "{name}: nothing decoded");
+        assert_eq!(
+            report.pcm_sha256,
+            Some(pcm_sha256(
+                &fixture.pcm.samples,
+                decoded,
+                fixture.pcm.channels
+            )),
             "{name}: not a prefix"
         );
     }
@@ -218,11 +156,14 @@ fn rf64_is_unreadable_by_symphonia() {
     let fixtures = fixtures_of(|kind| kind == Kind::Rf64).unwrap();
     assert!(!fixtures.is_empty());
     for fixture in fixtures {
-        assert!(
-            decode(fixture.bytes, &fixture.pcm).is_err(),
+        let probed = probe(&fixture);
+        assert_eq!(
+            refusal(&probed),
+            Some(RefusalCode::UnsupportedFormat),
             "{}",
             fixture.name
         );
+        assert!(probed.report.unopened.is_some(), "{}", fixture.name);
     }
 }
 
@@ -290,27 +231,14 @@ fn local_excerpts_decode_end_to_end_at_10_to_20_seconds() {
     }
     for path in paths {
         let name = path.display();
-        let bytes = std::fs::read(&path).unwrap();
-        let placeholder = Pcm {
-            sample_rate: 0,
-            channels: 1,
-            samples: Samples::Int {
-                bits: 32,
-                values: Vec::new(),
-            },
-        };
-        let decoded = decode(bytes, &placeholder).unwrap();
-        assert!(
-            decoded.stopped_by.is_none(),
-            "{name}: {:?}",
-            decoded.stopped_by
-        );
-        assert_ne!(decoded.verified, Some(false), "{name}: checksum mismatch");
-        let channels = decoded.channels.unwrap();
-        let frames = decoded.samples.count() / channels;
-        assert_eq!(decoded.claimed_frames, Some(frames as u64), "{name}");
-        let seconds =
-            f64::from(u32::try_from(frames).unwrap()) / f64::from(decoded.sample_rate.unwrap());
+        let probed = probe_path(&path);
+        let report = &probed.report;
+        assert_eq!(refusal(&probed), None, "{name}");
+        assert_eq!(report.stopped_by, None, "{name}");
+        assert_ne!(report.md5, Md5::Mismatch, "{name}: checksum mismatch");
+        assert_eq!(report.claimed_frames, Some(report.decoded_frames), "{name}");
+        let seconds = f64::from(u32::try_from(report.decoded_frames).unwrap())
+            / f64::from(report.sample_rate.unwrap());
         assert!((10.0..=20.0).contains(&seconds), "{name}: {seconds:.2} s");
     }
 }

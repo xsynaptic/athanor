@@ -2,15 +2,17 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
-#[derive(Serialize, Clone, Copy)]
+#[derive(Serialize, JsonSchema, Clone, Copy)]
 pub(crate) struct Edit {
     pub(crate) segment_duration: u64,
     pub(crate) media_time: i64,
 }
 
-#[derive(Serialize, Default)]
+#[derive(Serialize, JsonSchema, Default)]
+#[schemars(rename = "Mp4Facts")]
 pub(crate) struct Facts {
     pub(crate) faststart: bool,
     pub(crate) movie_timescale: u32,
