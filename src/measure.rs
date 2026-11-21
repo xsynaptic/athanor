@@ -45,7 +45,7 @@ pub(crate) fn true_peak_chain(rate: u32) -> String {
     )
 }
 
-// astats logs its summary at info level and silence as `-inf`; a log without the line is a changed ffmpeg, not silence
+// astats logs its summary at info level and silence as `-inf`; etherloom takes the ReplayGain peak and headroom from this, so a missing line is an error
 pub(crate) fn true_peak_reading(log: &str) -> io::Result<Reading> {
     let Some(printed) = log
         .lines()
@@ -418,7 +418,6 @@ fn decode_pass(base: &Path) -> io::Result<Decoded> {
 mod tests {
     use super::*;
 
-    // etherloom takes the ReplayGain peak and playback headroom from this, so a log without the line must not read as silence
     #[test]
     fn only_astats_minus_inf_reads_as_digital_silence() {
         let silent = true_peak_reading("[Parsed_astats_4 @ 0x1] Peak level dB: -inf\n").unwrap();

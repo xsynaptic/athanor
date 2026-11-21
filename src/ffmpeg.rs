@@ -43,7 +43,6 @@ pub(crate) struct RawInput {
 }
 
 impl RawInput {
-    // Interleaved PCM on stdin, as the tool decoded it
     pub(crate) fn args(&self) -> Vec<String> {
         let mut args = Vec::new();
         if matches!(self.simd, Simd::Off) {

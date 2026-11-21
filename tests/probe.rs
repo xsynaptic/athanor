@@ -201,7 +201,7 @@ fn a_header_that_panics_the_reader_is_refused_as_corrupt() {
     }
 }
 
-// The decoder reads the cookie's depth, so a description that claims less must not steer the base onto passthrough
+// A lower claim would steer a 24-bit base onto passthrough and fail the redundancy check
 #[test]
 fn alac_depth_is_the_cookie_s_not_the_caf_description_s() {
     let signal = Signal::sine(44_100, 44_100, &[997.0, 1499.0], -3.0);
@@ -216,7 +216,6 @@ fn alac_depth_is_the_cookie_s_not_the_caf_description_s() {
     assert_eq!(probed.report.bits_per_sample, Some(24));
 }
 
-// The header walk runs before the first packet, so its CPU counts against the budget like the decode's
 #[test]
 fn a_header_walk_that_spends_the_budget_refuses_as_decode_too_slow() {
     let mut tight = policy::DEFAULT;

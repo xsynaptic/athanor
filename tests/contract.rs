@@ -87,7 +87,6 @@ fn a_refused_upload_exits_65_with_its_manifest() {
     assert!(manifest.get("base").is_none());
 }
 
-// Symphonia logs each chunk it skips, so an upload of junk chunks would otherwise write a line per chunk to stderr
 #[expect(
     clippy::disallowed_methods,
     reason = "The binary reads a path, so the in-memory upload goes to a scratch file"

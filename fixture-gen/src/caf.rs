@@ -8,7 +8,6 @@ pub(crate) fn caf_lpcm(pcm: &Pcm) -> Result<Vec<u8>, Error> {
     caf_lpcm_after(pcm, 0)
 }
 
-// Zero-length chunks of a type no reader knows, between the description and the data
 pub(crate) fn caf_lpcm_after(pcm: &Pcm, unknown_chunks: usize) -> Result<Vec<u8>, Error> {
     let flags = if pcm.is_float() { FLAG_FLOAT } else { 0 };
     let desc = description(

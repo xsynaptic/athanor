@@ -352,7 +352,6 @@ impl Decoder {
         }))
     }
 
-    // The tool's 16-bit base as ffmpeg's `s16le`, to the end
     pub(crate) fn write_s16(&mut self, out: &mut dyn Write) -> io::Result<()> {
         let mut bytes: Vec<u8> = Vec::new();
         while let Some(chunk) = self.next()? {
