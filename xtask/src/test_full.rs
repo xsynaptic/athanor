@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use crate::{quietly, workspace_root};
+use crate::{quietly, toolbox_pins, workspace_root};
 
 const IMAGE: &str = "media-ingest-toolbox";
 // Kept between runs, so a test run does not fetch every crate again
@@ -18,7 +18,7 @@ pub(crate) fn run() -> bool {
             return false;
         }
     };
-    quietly(&mut build(&root)) && quietly(&mut test(&root))
+    toolbox_pins::match_etherloom(&root) && quietly(&mut build(&root)) && quietly(&mut test(&root))
 }
 
 fn build(root: &Path) -> Command {

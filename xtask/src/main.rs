@@ -7,6 +7,7 @@
 mod fixtures;
 mod local_fixtures;
 mod test_full;
+mod toolbox_pins;
 
 use std::env;
 use std::ffi::OsString;

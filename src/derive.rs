@@ -87,18 +87,33 @@ pub(crate) struct ReplayGain {
     pub(crate) album_peak: Option<String>,
 }
 
+#[derive(Serialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+#[schemars(rename = "DownloadFormat")]
+pub(crate) enum Format {
+    Flac,
+    Aiff,
+    Mp3,
+}
+
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct Download {
-    pub(crate) format: &'static str,
+    pub(crate) format: Format,
     pub(crate) file: OutputFile,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[schemars(rename = "DeriveTimings")]
+pub(crate) struct Timings {
+    pub(crate) encode: f64,
+    pub(crate) total: f64,
 }
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct Derived {
     pub(crate) downloads: Vec<Download>,
     pub(crate) replaygain: ReplayGain,
-    pub(crate) encode_seconds: f64,
-    pub(crate) seconds: f64,
+    pub(crate) seconds: Timings,
 }
 
 pub(crate) fn derive(
@@ -127,9 +142,9 @@ pub(crate) fn derive(
     fs::create_dir_all(out)?;
 
     let files = [
-        ("flac", "download.flac"),
-        ("aiff", "download.aiff"),
-        ("mp3", "download.mp3"),
+        (Format::Flac, "download.flac"),
+        (Format::Aiff, "download.aiff"),
+        (Format::Mp3, "download.mp3"),
     ];
     let partial = |name: &str| {
         let path = out.join(name);
@@ -163,8 +178,10 @@ pub(crate) fn derive(
     Ok(Derived {
         downloads,
         replaygain,
-        encode_seconds,
-        seconds: started.elapsed().as_secs_f64(),
+        seconds: Timings {
+            encode: encode_seconds,
+            total: started.elapsed().as_secs_f64(),
+        },
     })
 }
 

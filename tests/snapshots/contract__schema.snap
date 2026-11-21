@@ -2061,10 +2061,6 @@ expression: printed
           "$ref": "#/$defs/Download"
         }
       },
-      "encode_seconds": {
-        "type": "number",
-        "format": "double"
-      },
       "recipe": {
         "$ref": "#/$defs/DerivePolicy"
       },
@@ -2077,8 +2073,7 @@ expression: printed
         "minimum": 0
       },
       "seconds": {
-        "type": "number",
-        "format": "double"
+        "$ref": "#/$defs/DeriveTimings"
       },
       "tool": {
         "$ref": "#/$defs/Tool"
@@ -2090,7 +2085,6 @@ expression: printed
       "recipe",
       "downloads",
       "replaygain",
-      "encode_seconds",
       "seconds"
     ],
     "$defs": {
@@ -2119,6 +2113,23 @@ expression: printed
           "cover_max_bytes"
         ]
       },
+      "DeriveTimings": {
+        "type": "object",
+        "properties": {
+          "encode": {
+            "type": "number",
+            "format": "double"
+          },
+          "total": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "encode",
+          "total"
+        ]
+      },
       "Download": {
         "type": "object",
         "properties": {
@@ -2126,12 +2137,20 @@ expression: printed
             "$ref": "#/$defs/OutputFile"
           },
           "format": {
-            "type": "string"
+            "$ref": "#/$defs/DownloadFormat"
           }
         },
         "required": [
           "format",
           "file"
+        ]
+      },
+      "DownloadFormat": {
+        "type": "string",
+        "enum": [
+          "flac",
+          "aiff",
+          "mp3"
         ]
       },
       "OutputFile": {

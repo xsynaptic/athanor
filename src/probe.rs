@@ -1099,6 +1099,72 @@ mod tests {
         }
     }
 
+    // No wildcard, so a new code fails to compile until the walk names it; declaration order, as the schema lists them
+    fn next_refusal(code: RefusalCode) -> Option<RefusalCode> {
+        use RefusalCode::{
+            BitDepthTooLow, Corrupt, DecodeTooSlow, Empty, LossyCodec, SampleRateTooHigh,
+            SampleRateTooLow, TooLarge, TooLong, TooManyChannels, Truncated, UnsupportedFormat,
+        };
+        match code {
+            TooLarge => Some(UnsupportedFormat),
+            UnsupportedFormat => Some(LossyCodec),
+            LossyCodec => Some(TooManyChannels),
+            TooManyChannels => Some(SampleRateTooLow),
+            SampleRateTooLow => Some(SampleRateTooHigh),
+            SampleRateTooHigh => Some(BitDepthTooLow),
+            BitDepthTooLow => Some(TooLong),
+            TooLong => Some(DecodeTooSlow),
+            DecodeTooSlow => Some(Truncated),
+            Truncated => Some(Corrupt),
+            Corrupt => Some(Empty),
+            Empty => None,
+        }
+    }
+
+    fn next_warning(code: WarningCode) -> Option<WarningCode> {
+        use WarningCode::{
+            ChecksumAbsent, Clipping, GainReduced, Mono, NearSilent, ResolutionReduced,
+            TruncatedTail,
+        };
+        match code {
+            Mono => Some(ChecksumAbsent),
+            ChecksumAbsent => Some(TruncatedTail),
+            TruncatedTail => Some(GainReduced),
+            GainReduced => Some(ResolutionReduced),
+            ResolutionReduced => Some(Clipping),
+            Clipping => Some(NearSilent),
+            NearSilent => None,
+        }
+    }
+
+    fn classify_gives(code: WarningCode) -> bool {
+        use WarningCode::{
+            ChecksumAbsent, Clipping, GainReduced, Mono, NearSilent, ResolutionReduced,
+            TruncatedTail,
+        };
+        match code {
+            Mono | ChecksumAbsent | TruncatedTail => true,
+            GainReduced | ResolutionReduced | Clipping | NearSilent => false,
+        }
+    }
+
+    // The schema lists every variant, so one the walk skips fails here by name
+    fn every<Code>(first: Code, next: fn(Code) -> Option<Code>) -> Vec<Code>
+    where
+        Code: Copy + PartialEq + std::fmt::Debug + Serialize + JsonSchema,
+    {
+        let mut codes = vec![first];
+        while let Some(code) = codes.last().copied().and_then(next) {
+            assert!(!codes.contains(&code), "{code:?} twice in the walk");
+            codes.push(code);
+        }
+        assert_eq!(
+            Some(serde_json::to_value(&codes).unwrap()),
+            schemars::schema_for!(Code).get("enum").cloned()
+        );
+        codes
+    }
+
     // A code classify can give but the table never reaches would ship untested
     #[test]
     fn the_table_covers_every_classified_code() {
@@ -1110,28 +1176,13 @@ mod tests {
                 Err(code) => refusals.push(code),
             }
         }
-        for code in [
-            RefusalCode::TooLarge,
-            RefusalCode::UnsupportedFormat,
-            RefusalCode::LossyCodec,
-            RefusalCode::TooManyChannels,
-            RefusalCode::SampleRateTooLow,
-            RefusalCode::SampleRateTooHigh,
-            RefusalCode::BitDepthTooLow,
-            RefusalCode::TooLong,
-            RefusalCode::DecodeTooSlow,
-            RefusalCode::Truncated,
-            RefusalCode::Corrupt,
-            RefusalCode::Empty,
-        ] {
+        for code in every(RefusalCode::TooLarge, next_refusal) {
             assert!(refusals.contains(&code), "{code:?}");
         }
-        for code in [
-            WarningCode::Mono,
-            WarningCode::ChecksumAbsent,
-            WarningCode::TruncatedTail,
-        ] {
-            assert!(warnings.contains(&code), "{code:?}");
+        for code in every(WarningCode::Mono, next_warning) {
+            if classify_gives(code) {
+                assert!(warnings.contains(&code), "{code:?}");
+            }
         }
     }
 }

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# Pins copied from etherloom's services/worker/Dockerfile; they move when it moves
+# Pins shared with etherloom's services/worker/Dockerfile; `cargo xtask test-full` refuses to build while one differs
 # docker build --build-context etherloom=../etherloom -t media-ingest-toolbox .
 
 FROM debian:trixie-slim AS tools
@@ -91,7 +91,8 @@ RUN cd /tmp/qm-dsp \
      dsp/transforms/FFT.cpp dsp/tempotracking/TempoTrackV2.cpp maths/MathUtilities.cpp \
      kiss_fft.o kiss_fftr.o -o /usr/local/bin/qm-beats
 
-FROM debian:trixie-slim AS toolbox
+# The image production runs, since audiowaveform and keydetect link its Debian libraries
+FROM node:24.22.2-trixie-slim AS toolbox
 COPY --from=tools /out/bin/ /usr/local/bin/
 RUN --mount=from=tools,source=/out/audiowaveform.deb,target=/tmp/audiowaveform.deb \
   apt-get update \
