@@ -217,7 +217,7 @@ fn pcm_sha256(path: &Path) -> String {
 }
 
 // A recipe or ffmpeg change moves these first; accept the new snapshot only when the move is intended
-// Keyed by architecture: ffmpeg's FLAC encoder picks its LPC coefficients with arch-specific float SIMD, so the same PCM encodes to different bytes
+// One table for arm64 and amd64, since the base's ffmpeg runs without SIMD (`src/base.rs`)
 #[test]
 #[ignore = "needs the toolbox's pinned tools; cargo xtask test-full runs it"]
 fn bases_and_measure_files_keep_their_committed_bytes() {
@@ -239,7 +239,7 @@ fn bases_and_measure_files_keep_their_committed_bytes() {
         )
         .unwrap();
     }
-    insta::assert_snapshot!(format!("hashes-{}", std::env::consts::ARCH), table);
+    insta::assert_snapshot!("hashes", table);
 }
 
 fn interleaved(samples: &Samples) -> Vec<f64> {

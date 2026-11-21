@@ -160,9 +160,12 @@ pub(crate) fn make(
     Ok((base, warnings))
 }
 
+// ffmpeg's SIMD rounds per CPU (arm64's NEON dither, amd64's LPC search); its C path is the same base on both
 fn input_args(input: Input, rate: u32, channels: usize) -> Vec<String> {
     let layout = if channels == 1 { "mono" } else { "stereo" };
     [
+        "-cpuflags",
+        "0",
         "-nostdin",
         "-hide_banner",
         "-nostats",
