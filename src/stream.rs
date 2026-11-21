@@ -8,14 +8,14 @@ use std::time::Instant;
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use crate::decode;
+use crate::ffmpeg::{FFMPEG, Log, Pcm, RawInput, Simd, quiet};
 use crate::measure::loudness::{Meter, Reading};
 use crate::measure::{true_peak_chain, true_peak_reading};
 use crate::output::OutputFile;
 use crate::policy::StreamPolicy;
-use crate::probe::{self, Report};
 use crate::subprocess::{self, run_piped, run_reading};
 
-const FFMPEG: &str = "ffmpeg";
 const CODEC: &str = "opus";
 // The reference decoder browsers ship, not ffmpeg's native default
 const DECODER: &str = "libopus";
@@ -129,46 +129,24 @@ struct Encoded {
     valid_frames: u64,
 }
 
-fn layout(channels: usize) -> &'static str {
-    if channels == 1 {
-        return "mono";
-    }
-    "stereo"
-}
-
 // The resampled frames are counted on a branch beside the encoder, so the edit list is checked against a figure the muxer did not write
 fn encode(base: &Path, output: &Path, policy: &StreamPolicy) -> io::Result<(Encoded, usize)> {
-    let Some(mut source) = probe::open(base, &mut Report::default())? else {
-        return Err(io::Error::other("base does not open"));
-    };
-    let (Some(rate), Some(channels)) = (
-        source.params.sample_rate,
-        source
-            .params
-            .channels
-            .as_ref()
-            .map(symphonia::core::audio::Channels::count),
-    ) else {
-        return Err(io::Error::other("base has no rate or channels"));
-    };
+    let (mut decoder, spec) = decode::open_known(base)?;
+    let (rate, channels) = (spec.rate, spec.channels);
     let filter = format!(
         "aformat=sample_fmts=flt,aresample={}:resampler=soxr:precision={}:cutoff={},aformat=sample_fmts=flt",
         policy.sample_rate, policy.soxr_precision, policy.soxr_cutoff
     );
-    let args: Vec<String> = [
-        "-nostdin",
-        "-hide_banner",
-        "-nostats",
-        "-v",
-        "info",
-        "-f",
-        "s16le",
-        "-ar",
-        &rate.to_string(),
-        "-ch_layout",
-        layout(channels),
-        "-i",
-        "pipe:0",
+    let mut args = RawInput {
+        pcm: Pcm::S16,
+        rate,
+        channels,
+        log: Log::Info,
+        simd: Simd::On,
+    }
+    .args();
+    args.extend(
+        [
         "-filter_complex",
         &format!(
             "[0:a]{filter},asplit=2[encode][count];[count]astats=measure_perchannel=none:measure_overall=Number_of_samples,anullsink"
@@ -199,28 +177,13 @@ fn encode(base: &Path, output: &Path, policy: &StreamPolicy) -> io::Result<(Enco
         "mp4",
         "-y",
         &output.to_string_lossy(),
-    ]
-    .map(str::to_owned)
-    .to_vec();
-    let mut input_frames = 0_u64;
+        ]
+        .map(str::to_owned),
+    );
     let ((), log) = run_piped(
         FFMPEG,
         &args,
-        |stdin| {
-            let mut samples: Vec<i16> = Vec::new();
-            let mut bytes: Vec<u8> = Vec::new();
-            while let Some(buffer) = source.next_buffer().map_err(io::Error::other)? {
-                crate::cancel::check()?;
-                buffer.copy_to_vec_interleaved(&mut samples);
-                input_frames += (samples.len() / channels) as u64;
-                bytes.clear();
-                for sample in &samples {
-                    bytes.extend_from_slice(&sample.to_le_bytes());
-                }
-                stdin.write_all(&bytes)?;
-            }
-            Ok(())
-        },
+        |stdin| decoder.write_s16(stdin),
         |stdout| io::copy(stdout, &mut io::sink()).map(|_| ()),
     )?;
     let valid_frames = log
@@ -232,7 +195,7 @@ fn encode(base: &Path, output: &Path, policy: &StreamPolicy) -> io::Result<(Enco
     Ok((
         Encoded {
             filter,
-            input_frames,
+            input_frames: decoder.frames(),
             valid_frames,
         },
         channels,
@@ -247,50 +210,34 @@ fn measure(
     valid: u64,
     rate: u32,
 ) -> io::Result<Decoded> {
-    let decode_args: Vec<String> = [
-        "-nostdin",
-        "-hide_banner",
-        "-nostats",
-        "-v",
-        "error",
-        "-ignore_editlist",
-        "1",
-        "-flags2",
-        "+skip_manual",
-        "-request_sample_fmt",
-        "flt",
-        "-c:a",
-        DECODER,
-        "-i",
-        &stream.to_string_lossy(),
-        "-f",
-        "f32le",
-        "pipe:1",
-    ]
-    .map(str::to_owned)
-    .to_vec();
-    let peak_args: Vec<String> = [
-        "-nostdin",
-        "-hide_banner",
-        "-nostats",
-        "-v",
-        "info",
-        "-f",
-        "f32le",
-        "-ar",
-        &rate.to_string(),
-        "-ch_layout",
-        layout(channels),
-        "-i",
-        "pipe:0",
-        "-af",
-        &true_peak_chain(rate),
-        "-f",
-        "null",
-        "-",
-    ]
-    .map(str::to_owned)
-    .to_vec();
+    let mut decode_args = quiet(Log::Error);
+    decode_args.extend(
+        [
+            "-ignore_editlist",
+            "1",
+            "-flags2",
+            "+skip_manual",
+            "-request_sample_fmt",
+            "flt",
+            "-c:a",
+            DECODER,
+            "-i",
+            &stream.to_string_lossy(),
+            "-f",
+            "f32le",
+            "pipe:1",
+        ]
+        .map(str::to_owned),
+    );
+    let mut peak_args = RawInput {
+        pcm: Pcm::F32,
+        rate,
+        channels,
+        log: Log::Info,
+        simd: Simd::On,
+    }
+    .args();
+    peak_args.extend(["-af", &true_peak_chain(rate), "-f", "null", "-"].map(str::to_owned));
     let mut meter = Meter::new(channels, rate).map_err(io::Error::other)?;
     let first = u64::from(delay);
     let end = first + valid;
@@ -325,7 +272,7 @@ fn measure(
         )));
     }
     let ffmpeg = subprocess::version(FFMPEG, "-version");
-    let loudness = meter.finish(true_peak_reading(&log), format!("{ffmpeg}, soxr 8x"));
+    let loudness = meter.finish(true_peak_reading(&log)?, format!("{ffmpeg}, soxr 8x"));
     Ok(Decoded {
         decoder: format!("{ffmpeg}, {DECODER}"),
         raw_frames,

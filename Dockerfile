@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
-# Pins shared with etherloom's services/worker/Dockerfile; `cargo xtask test-full` refuses to build while one differs
-# docker build --build-context etherloom=../etherloom -t media-ingest-toolbox .
+# The tool's pins: ffmpeg's build moves base bytes, so etherloom's worker image takes its tools, their pins and native/ from this file
+# docker build -t media-ingest-toolbox .
 
 FROM debian:trixie-slim AS tools
 ARG TARGETARCH
@@ -68,7 +68,7 @@ RUN git clone --depth 1 --branch "${LIBKEYFINDER_VERSION}" \
      -S /tmp/libkeyfinder -B /tmp/libkeyfinder/build \
   && cmake --build /tmp/libkeyfinder/build --parallel "$(nproc)" \
   && cmake --install /tmp/libkeyfinder/build
-COPY --from=etherloom services/worker/native/keydetect.cpp /build/keydetect.cpp
+COPY native/keydetect.cpp /build/keydetect.cpp
 RUN g++ -std=c++11 -O2 \
      -DKEYDETECT_VERSION="\"libkeyfinder ${LIBKEYFINDER_VERSION}\"" \
      /build/keydetect.cpp -o /usr/local/bin/keydetect -lkeyfinder -lfftw3

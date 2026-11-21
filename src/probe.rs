@@ -1,33 +1,15 @@
-use std::any::Any;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
-use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::time::Instant;
 
-use rustix::time::{ClockId, clock_gettime};
 use schemars::JsonSchema;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use symphonia::core::audio::{Channels, GenericAudioBufferRef};
-use symphonia::core::codecs::CodecParameters;
-use symphonia::core::codecs::audio::well_known::{
-    CODEC_ID_AAC, CODEC_ID_AC3, CODEC_ID_ADPCM_G722, CODEC_ID_ADPCM_G726, CODEC_ID_ADPCM_G726LE,
-    CODEC_ID_ADPCM_IMA_QT, CODEC_ID_ADPCM_IMA_WAV, CODEC_ID_ADPCM_MS, CODEC_ID_ALAC, CODEC_ID_DCA,
-    CODEC_ID_EAC3, CODEC_ID_FLAC, CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3, CODEC_ID_OPUS,
-    CODEC_ID_PCM_ALAW, CODEC_ID_PCM_MULAW, CODEC_ID_VORBIS, CODEC_ID_WMA,
-};
-use symphonia::core::codecs::audio::{
-    AudioCodecId, AudioCodecParameters, AudioDecoder, AudioDecoderOptions,
-};
-use symphonia::core::errors::Error as DecodeError;
-use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
-use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
-use symphonia::core::meta::MetadataOptions;
-use symphonia_common::apple::audio::alac::MagicCookie;
 
 use crate::caller;
+use crate::decode::{self, Halt, Header, Samples};
+pub use crate::decode::{SampleFormat, Stop, Unopened};
 use crate::measure::loudness::{Absence, Reading};
 use crate::notice::{Notice, Refusal, RefusalCode, Warning, WarningCode};
 use crate::output::hex;
@@ -39,27 +21,6 @@ const MIN_BITS: u32 = 16;
 const MAX_CHANNELS: usize = 2;
 const MAX_SECONDS: u64 = 8 * 3600;
 const MAX_BYTES: u64 = 4 << 30;
-
-const LOSSY_CODECS: &[AudioCodecId] = &[
-    CODEC_ID_AAC,
-    CODEC_ID_AC3,
-    CODEC_ID_ADPCM_G722,
-    CODEC_ID_ADPCM_G726,
-    CODEC_ID_ADPCM_G726LE,
-    CODEC_ID_ADPCM_IMA_QT,
-    CODEC_ID_ADPCM_IMA_WAV,
-    CODEC_ID_ADPCM_MS,
-    CODEC_ID_DCA,
-    CODEC_ID_EAC3,
-    CODEC_ID_MP1,
-    CODEC_ID_MP2,
-    CODEC_ID_MP3,
-    CODEC_ID_OPUS,
-    CODEC_ID_PCM_ALAW,
-    CODEC_ID_PCM_MULAW,
-    CODEC_ID_VORBIS,
-    CODEC_ID_WMA,
-];
 
 // What the upload is, as read; `classify` alone turns these facts into a verdict
 #[derive(Serialize, JsonSchema, Default, Clone, Debug)]
@@ -86,26 +47,6 @@ pub struct Report {
     pub decode_cpu_seconds: f64,
 }
 
-#[derive(Serialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(tag = "reason", rename_all = "snake_case")]
-pub enum Unopened {
-    UnknownFormat { detail: String },
-    NoAudioTrack,
-    NoCodecParameters,
-    // A-law in a WAV or AAC in an MP4 demuxes and fails only at the decoder lookup, so the codec id decides
-    LossyCodec,
-    NoDecoder { detail: String },
-    Panicked { detail: String },
-}
-
-#[derive(Serialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum SampleFormat {
-    Int,
-    F32,
-    F64,
-}
-
 #[derive(Serialize, JsonSchema, Default, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Md5 {
@@ -115,18 +56,6 @@ pub enum Md5 {
     Absent,
     #[default]
     NotApplicable,
-}
-
-#[derive(Serialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
-#[serde(tag = "reason", rename_all = "snake_case")]
-pub enum Stop {
-    FrameLimit,
-    DecodeBudget,
-    // An infinite peak turns the base's gain into `-inf dB`, and a NaN passes every peak check into the base
-    NonFiniteSample,
-    EndOfFile { detail: String },
-    DecodeError { detail: String },
-    Panicked { detail: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,230 +101,91 @@ fn read_marker(file: &mut File) -> io::Result<String> {
         .collect())
 }
 
-pub(crate) struct Source {
-    format: Box<dyn FormatReader>,
-    decoder: Box<dyn AudioDecoder>,
-    track_id: u32,
-    pub(crate) params: AudioCodecParameters,
-    packet_bytes: u64,
-}
-
-impl Source {
-    pub(crate) fn next_buffer(&mut self) -> Result<Option<GenericAudioBufferRef<'_>>, DecodeError> {
-        loop {
-            let Some(packet) = self.format.next_packet()? else {
-                return Ok(None);
-            };
-            if packet.track_id != self.track_id {
-                continue;
-            }
-            self.packet_bytes += u64::try_from(packet.data.len()).unwrap_or(u64::MAX);
-            return self.decoder.decode(&packet).map(Some);
-        }
-    }
-}
-
-// Symphonia's own arithmetic overflows on some malformed headers; only its calls are guarded, so a panic in ours stays a bug
-// Relies on the default `panic = "unwind"`
-fn guarded<T>(call: impl FnOnce() -> T) -> Result<T, String> {
-    panic::catch_unwind(AssertUnwindSafe(call)).map_err(|payload| panic_message(&*payload))
-}
-
-fn panic_message(payload: &(dyn Any + Send)) -> String {
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        return (*message).to_owned();
-    }
-    if let Some(message) = payload.downcast_ref::<String>() {
-        return message.clone();
-    }
-    "panic without a message".to_owned()
-}
-
-// `None` with `unopened` recorded when the file never reaches a decoder
-pub(crate) fn open(path: &Path, report: &mut Report) -> io::Result<Option<Source>> {
-    let stream = MediaSourceStream::new(
-        Box::new(File::open(path)?),
-        MediaSourceStreamOptions::default(),
-    );
-    let probed = guarded(|| {
-        symphonia::default::get_probe().probe(
-            &Hint::new(),
-            stream,
-            FormatOptions::default(),
-            MetadataOptions::default(),
-        )
-    });
-    let format = match probed {
-        Ok(Ok(format)) => format,
-        Ok(Err(error)) => {
-            report.unopened = Some(Unopened::UnknownFormat {
-                detail: error.to_string(),
-            });
-            return Ok(None);
-        }
-        Err(detail) => {
-            report.unopened = Some(Unopened::Panicked { detail });
-            return Ok(None);
-        }
-    };
-    report.container = Some(format.format_info().short_name);
-
-    let Some(track) = format.default_track(TrackType::Audio) else {
-        report.unopened = Some(Unopened::NoAudioTrack);
-        return Ok(None);
-    };
-    let track_id = track.id;
-    report.claimed_frames = track.num_frames;
-    let Some(CodecParameters::Audio(params)) = track.codec_params.clone() else {
-        report.unopened = Some(Unopened::NoCodecParameters);
-        return Ok(None);
-    };
-    report.codec = Some(codec_name(params.codec));
-    report.sample_rate = params.sample_rate;
-    report.channels = params.channels.as_ref().map(Channels::count);
-    report.bits_per_sample = params.bits_per_sample.filter(|bits| *bits > 0);
-    // CAF writes 0 and MP4 nothing for ALAC, whose depth lives in the magic cookie
-    if params.codec == CODEC_ID_ALAC && report.bits_per_sample.is_none() {
-        report.bits_per_sample = params
-            .extra_data
-            .as_deref()
-            .and_then(|cookie| guarded(|| MagicCookie::read(cookie)).ok()?.ok())
-            .map(|cookie| u32::from(cookie.bit_depth));
-    }
-
-    if LOSSY_CODECS.contains(&params.codec) {
-        report.unopened = Some(Unopened::LossyCodec);
-        return Ok(None);
-    }
-    let made = guarded(|| {
-        symphonia::default::get_codecs()
-            .make_audio_decoder(&params, &AudioDecoderOptions::default().verify(true))
-    });
-    let decoder = match made {
-        Ok(Ok(decoder)) => decoder,
-        Ok(Err(error)) => {
-            report.unopened = Some(Unopened::NoDecoder {
-                detail: error.to_string(),
-            });
-            return Ok(None);
-        }
-        Err(detail) => {
-            report.unopened = Some(Unopened::Panicked { detail });
-            return Ok(None);
-        }
-    };
-    Ok(Some(Source {
-        format,
-        decoder,
-        track_id,
-        params,
-        packet_bytes: 0,
-    }))
-}
-
-fn thread_cpu_seconds() -> f64 {
-    let now = clock_gettime(ClockId::ThreadCPUTime);
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "Seconds of CPU time stay far below 2^52"
-    )]
-    let seconds = now.tv_sec as f64 + now.tv_nsec as f64 / 1e9;
-    seconds
+fn record(report: &mut Report, header: Header) {
+    report.container = header.container;
+    report.codec = header.codec;
+    report.sample_rate = header.sample_rate;
+    report.channels = header.channels;
+    report.bits_per_sample = header.bits_per_sample;
+    report.claimed_frames = header.claimed_frames;
 }
 
 #[derive(Default)]
-struct Scratch {
-    ints: Vec<i32>,
-    floats: Vec<f64>,
-    singles: Vec<f32>,
+struct Pcm {
+    hasher: Sha256,
     bytes: Vec<u8>,
     peak: f64,
     non_finite: bool,
 }
 
-impl Scratch {
-    fn read(&mut self, buffer: &GenericAudioBufferRef<'_>) -> SampleFormat {
+impl Pcm {
+    fn add(&mut self, format: SampleFormat, samples: &Samples<'_>) {
         self.bytes.clear();
-        match buffer {
-            GenericAudioBufferRef::F32(_) => {
-                buffer.copy_to_vec_interleaved(&mut self.singles);
-                for sample in &self.singles {
-                    self.bytes.extend_from_slice(&sample.to_le_bytes());
-                    self.peak = self.peak.max(f64::from(sample.abs()));
-                    self.non_finite |= !sample.is_finite();
-                }
-                SampleFormat::F32
-            }
-            GenericAudioBufferRef::F64(_) => {
-                buffer.copy_to_vec_interleaved(&mut self.floats);
-                for sample in &self.floats {
-                    self.bytes.extend_from_slice(&sample.to_le_bytes());
-                    self.peak = self.peak.max(sample.abs());
-                    self.non_finite |= !sample.is_finite();
-                }
-                SampleFormat::F64
-            }
-            GenericAudioBufferRef::U8(_)
-            | GenericAudioBufferRef::U16(_)
-            | GenericAudioBufferRef::U24(_)
-            | GenericAudioBufferRef::U32(_)
-            | GenericAudioBufferRef::S8(_)
-            | GenericAudioBufferRef::S16(_)
-            | GenericAudioBufferRef::S24(_)
-            | GenericAudioBufferRef::S32(_) => {
-                buffer.copy_to_vec_interleaved(&mut self.ints);
-                for sample in &self.ints {
+        match samples {
+            Samples::Int(ints) => {
+                for sample in *ints {
                     self.bytes.extend_from_slice(&sample.to_le_bytes());
                     self.peak = self.peak.max(f64::from(*sample).abs() / 2_147_483_648.0);
                 }
-                SampleFormat::Int
+            }
+            Samples::Float(floats) => {
+                for sample in *floats {
+                    self.add_float(format, *sample);
+                }
             }
         }
+        self.hasher.update(&self.bytes);
+    }
+
+    fn add_float(&mut self, format: SampleFormat, sample: f64) {
+        if format == SampleFormat::F32 {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "An F32 sample widened exactly, so this gives it back"
+            )]
+            let single = sample as f32;
+            self.bytes.extend_from_slice(&single.to_le_bytes());
+        } else {
+            self.bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        self.peak = self.peak.max(sample.abs());
+        self.non_finite |= !sample.is_finite();
     }
 }
 
 fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result<()> {
-    let Some(mut source) = open(path, report)? else {
-        return Ok(());
+    let opened = decode::open(path, Some(*budget))?;
+    record(report, opened.header);
+    let mut decoder = match opened.decoder {
+        Ok(decoder) => decoder,
+        Err(unopened) => {
+            report.unopened = Some(unopened);
+            return Ok(());
+        }
     };
     // Rate, channels and depth are fixed when the decoder opens, so a file they refuse is never decoded
     if format_refusal(report).is_some() {
         return Ok(());
     }
-    let codec = source.params.codec;
-    let rate = source.params.sample_rate.unwrap_or(MAX_SAMPLE_RATE);
+    let rate = report.sample_rate.unwrap_or(MAX_SAMPLE_RATE);
     let frame_limit = u64::from(rate) * MAX_SECONDS;
-    let started_cpu = thread_cpu_seconds();
-    let mut hasher = Sha256::new();
-    let mut scratch = Scratch::default();
-
+    let mut pcm = Pcm::default();
     loop {
-        crate::cancel::check()?;
-        let buffer = match guarded(|| source.next_buffer()) {
-            Ok(Ok(Some(buffer))) => buffer,
-            Ok(Ok(None)) => break,
-            Ok(Err(error)) => {
-                report.stopped_by = Some(stop(&error));
+        let chunk = match decoder.next() {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break,
+            Err(Halt::Stopped(stop)) => {
+                report.stopped_by = Some(stop);
                 break;
             }
-            Err(detail) => {
-                report.stopped_by = Some(Stop::Panicked { detail });
-                break;
-            }
+            Err(Halt::Failed(error)) => return Err(error),
         };
-        let channels = buffer.spec().channels().count().max(1);
-        report.sample_rate = Some(buffer.spec().rate());
-        report.channels = Some(channels);
-        report.decoded_frames += u64::try_from(buffer.frames()).unwrap_or(u64::MAX);
-        match guarded(|| scratch.read(&buffer)) {
-            Ok(format) => report.sample_format = Some(format),
-            Err(detail) => {
-                report.stopped_by = Some(Stop::Panicked { detail });
-                break;
-            }
-        }
-        hasher.update(&scratch.bytes);
-        if scratch.non_finite {
+        report.sample_rate = Some(chunk.spec.rate);
+        report.channels = Some(chunk.spec.channels);
+        report.decoded_frames += chunk.frames;
+        report.sample_format = Some(chunk.format);
+        pcm.add(chunk.format, &chunk.samples);
+        if pcm.non_finite {
             report.stopped_by = Some(Stop::NonFiniteSample);
             break;
         }
@@ -403,38 +193,33 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
             report.stopped_by = Some(Stop::FrameLimit);
             break;
         }
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "Frame counts stay far below 2^52"
-        )]
-        let audio_seconds = report.decoded_frames as f64 / f64::from(rate);
-        report.decode_cpu_seconds = thread_cpu_seconds() - started_cpu;
-        if !budget.allows(report.decode_cpu_seconds, audio_seconds) {
-            report.stopped_by = Some(Stop::DecodeBudget);
-            break;
-        }
     }
+    report.decode_cpu_seconds = decoder.cpu_seconds();
 
     // A decoder that panicked is in no state to verify anything
     if matches!(report.stopped_by, Some(Stop::Panicked { .. })) {
         return Ok(());
     }
-    report.md5 = match guarded(|| source.decoder.finalize().verify_ok) {
-        Ok(Some(true)) => Md5::Match,
-        Ok(Some(false)) => Md5::Mismatch,
-        Ok(None) if codec == CODEC_ID_FLAC => Md5::Absent,
-        Ok(None) => Md5::NotApplicable,
-        Err(detail) => {
-            report.stopped_by = Some(Stop::Panicked { detail });
+    let is_flac = decoder.is_flac();
+    let finished = match decoder.finish() {
+        Ok(finished) => finished,
+        Err(stop) => {
+            report.stopped_by = Some(stop);
             return Ok(());
         }
     };
-    report.pcm_sha256 = Some(hex(&hasher.finalize()));
+    report.md5 = match finished.md5 {
+        Some(true) => Md5::Match,
+        Some(false) => Md5::Mismatch,
+        None if is_flac => Md5::Absent,
+        None => Md5::NotApplicable,
+    };
+    report.pcm_sha256 = Some(hex(&pcm.hasher.finalize()));
     // A non-finite sample leaves no peak to report, and an infinite one would not serialize
-    if !scratch.non_finite {
-        report.peak_dbfs = Some(if scratch.peak > 0.0 {
+    if !pcm.non_finite {
+        report.peak_dbfs = Some(if pcm.peak > 0.0 {
             Reading::Value {
-                value: 20.0 * scratch.peak.log10(),
+                value: 20.0 * pcm.peak.log10(),
             }
         } else {
             Reading::Absent {
@@ -444,7 +229,7 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
     }
     if report.container == Some("flac") {
         report.trailing_bytes = flac_frames_offset(path)?
-            .map(|offset| report.bytes.saturating_sub(offset + source.packet_bytes));
+            .map(|offset| report.bytes.saturating_sub(offset + finished.packet_bytes));
     }
     Ok(())
 }
@@ -485,28 +270,6 @@ fn flac_frames_offset(path: &Path) -> io::Result<Option<u64>> {
             return Ok(Some(offset));
         }
     }
-}
-
-fn stop(error: &DecodeError) -> Stop {
-    if let DecodeError::IoError(io) = error {
-        let detail = format!("io: {:?}: {io}", io.kind());
-        if io.kind() == io::ErrorKind::UnexpectedEof {
-            return Stop::EndOfFile { detail };
-        }
-        return Stop::DecodeError { detail };
-    }
-    Stop::DecodeError {
-        detail: error.to_string(),
-    }
-}
-
-fn codec_name(codec: AudioCodecId) -> String {
-    symphonia::default::get_codecs()
-        .get_audio_decoder(codec)
-        .map_or_else(
-            || format!("{codec:?}"),
-            |info| info.codec.info.short_name.to_owned(),
-        )
 }
 
 fn classify(report: &Report) -> Verdict {

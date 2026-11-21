@@ -5,13 +5,17 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use serde::Serialize;
+use tracing::Level;
+use tracing_subscriber::filter::Targets;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::base::Base;
 use crate::manifest::{self, IngestRecipe, Manifest};
 use crate::measure::Measurements;
 use crate::probe::{Report, Verdict};
 use crate::progress::{self, Stage};
-use crate::{album, base, caller, cancel, commit, derive, measure, policy, probe, stream};
+use crate::{album, base, caller, cancel, commit, derive, fault, measure, policy, probe, stream};
 
 const MANIFEST: &str = "manifest.json";
 
@@ -91,9 +95,15 @@ impl Finished {
 }
 
 pub fn run() -> ExitCode {
+    // Symphonia logs a line per header chunk it skips, which an upload can repeat a million times
+    let quiet_decoder = Targets::new()
+        .with_default(Level::INFO)
+        .with_target("symphonia", Level::ERROR);
     tracing_subscriber::fmt()
         .json()
         .with_writer(io::stderr)
+        .finish()
+        .with(quiet_decoder)
         .init();
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -151,17 +161,12 @@ fn schema() -> ExitCode {
     }
 }
 
-// A full disk is the box's state, not the file's or the code's
 fn failed(error: &io::Error) -> ExitCode {
-    let kind = error.kind();
-    if kind == io::ErrorKind::InvalidInput {
+    if error.kind() == io::ErrorKind::InvalidInput {
         tracing::error!(%error, "caller error");
         return ExitCode::from(EX_USAGE);
     }
-    if matches!(
-        kind,
-        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
-    ) {
+    if fault::is_host(error) {
         tracing::error!(%error, "retryable");
         return ExitCode::from(EX_TEMPFAIL);
     }

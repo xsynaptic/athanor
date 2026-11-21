@@ -87,6 +87,32 @@ fn a_refused_upload_exits_65_with_its_manifest() {
     assert!(manifest.get("base").is_none());
 }
 
+// Symphonia logs each chunk it skips, so an upload of junk chunks would otherwise write a line per chunk to stderr
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The binary reads a path, so the in-memory upload goes to a scratch file"
+)]
+#[test]
+fn an_upload_of_unknown_chunks_leaves_stderr_quiet() {
+    let directory = scratch("unknown-chunks");
+    let input = directory.join("unknown-chunks.caf");
+    let signal = fixture_gen::Signal::sine(44_100, 4_410, &[997.0, 1499.0], -3.0);
+    fs::write(
+        &input,
+        fixture_gen::caf_s16_after_unknown_chunks(&signal, 100_000).unwrap(),
+    )
+    .unwrap();
+    let output = cargo_bin_cmd!("media-ingest")
+        .arg("probe")
+        .arg(&input)
+        .arg("--out")
+        .arg(directory.join("out"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.len() < 4096, "{} bytes", output.stderr.len());
+}
+
 #[test]
 fn help_exits_0() {
     cargo_bin_cmd!("media-ingest")

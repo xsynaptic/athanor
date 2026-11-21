@@ -6,14 +6,15 @@ use std::time::Instant;
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use crate::decode::{self, Samples};
+use crate::ffmpeg::{FFMPEG, Log, Pcm, RawInput, Simd};
 use crate::measure::loudness::{Absence, Reading};
 use crate::notice::{Notice, Warning, WarningCode};
 use crate::output::OutputFile;
 use crate::policy::BasePolicy;
-use crate::probe::{self, Report, SampleFormat};
+use crate::probe::{Report, SampleFormat};
 use crate::subprocess::run_piped;
 
-const FFMPEG: &str = "ffmpeg";
 const BASE_BITS: u32 = 16;
 pub(crate) const FILE: &str = "base.flac";
 
@@ -42,10 +43,10 @@ enum Input {
 }
 
 impl Input {
-    fn raw_format(self) -> &'static str {
+    fn pcm(self) -> Pcm {
         match self {
-            Self::Int => "s32le",
-            Self::Float => "f64le",
+            Self::Int => Pcm::S32,
+            Self::Float => Pcm::F64,
         }
     }
 }
@@ -160,28 +161,15 @@ pub(crate) fn make(
     Ok((base, warnings))
 }
 
-// ffmpeg's SIMD rounds per CPU (arm64's NEON dither, amd64's LPC search); its C path is the same base on both
 fn input_args(input: Input, rate: u32, channels: usize) -> Vec<String> {
-    let layout = if channels == 1 { "mono" } else { "stereo" };
-    [
-        "-cpuflags",
-        "0",
-        "-nostdin",
-        "-hide_banner",
-        "-nostats",
-        "-v",
-        "error",
-        "-f",
-        input.raw_format(),
-        "-ar",
-        &rate.to_string(),
-        "-ch_layout",
-        layout,
-        "-i",
-        "pipe:0",
-    ]
-    .map(str::to_owned)
-    .to_vec()
+    RawInput {
+        pcm: input.pcm(),
+        rate,
+        channels,
+        log: Log::Error,
+        simd: Simd::Off,
+    }
+    .args()
 }
 
 // Bit-exact keeps ffmpeg's version string out of the FLAC, so an upgrade alone cannot move base bytes
@@ -247,34 +235,31 @@ fn resampled_peak(
 
 // Stops at probe's count, so a short tail probe accepted never reaches the end-of-stream error behind it
 fn feed(source: &Path, input: Input, frames: u64, out: &mut dyn Write) -> io::Result<()> {
-    let Some(mut decoded) = probe::open(source, &mut Report::default())? else {
-        return Err(io::Error::other("source no longer opens"));
-    };
-    let mut ints: Vec<i32> = Vec::new();
-    let mut floats: Vec<f64> = Vec::new();
+    let (mut decoder, _) = decode::open_known(source)?;
     let mut bytes: Vec<u8> = Vec::new();
-    let mut fed = 0_u64;
-    while fed < frames {
-        crate::cancel::check()?;
-        let Some(buffer) = decoded.next_buffer().map_err(io::Error::other)? else {
+    while decoder.frames() < frames {
+        let fed = decoder.frames();
+        let Some(chunk) = decoder.next()? else {
             return Err(io::Error::other(format!(
                 "source ended at {fed} of {frames} frames"
             )));
         };
-        fed += u64::try_from(buffer.frames()).unwrap_or(u64::MAX);
         bytes.clear();
-        match input {
-            Input::Int => {
-                buffer.copy_to_vec_interleaved(&mut ints);
-                for sample in &ints {
+        match (input, chunk.samples) {
+            (Input::Int, Samples::Int(ints)) => {
+                for sample in ints {
                     bytes.extend_from_slice(&sample.to_le_bytes());
                 }
             }
-            Input::Float => {
-                buffer.copy_to_vec_interleaved(&mut floats);
-                for sample in &floats {
+            (Input::Float, Samples::Float(floats)) => {
+                for sample in floats {
                     bytes.extend_from_slice(&sample.to_le_bytes());
                 }
+            }
+            (Input::Int, Samples::Float(_)) | (Input::Float, Samples::Int(_)) => {
+                return Err(io::Error::other(
+                    "source decodes to another sample format than probe saw",
+                ));
             }
         }
         out.write_all(&bytes)?;

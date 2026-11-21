@@ -15,16 +15,16 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::commit::commit;
+use crate::decode::{self, Samples};
+use crate::ffmpeg::{FFMPEG, Log, Pcm, RawInput, Simd};
 use crate::notice::{Notice, Warning, WarningCode};
 use crate::output::{OutputFile, hex};
 use crate::policy::AnalyzerPolicy;
-use crate::probe::{self, Report};
 use crate::subprocess::{self, run, run_piped};
 
 use loudness::{Absence, Loudness, Meter, Reading};
 use musical::{Bpm, Key};
 
-const FFMPEG: &str = "ffmpeg";
 const AUDIOWAVEFORM: &str = "audiowaveform";
 const FPCALC: &str = "fpcalc";
 const CHROMAPRINT_ALGORITHM: u32 = 2;
@@ -45,15 +45,25 @@ pub(crate) fn true_peak_chain(rate: u32) -> String {
     )
 }
 
-// astats logs its summary at info level; silence reads `-inf`, which does not parse
-pub(crate) fn true_peak_reading(log: &str) -> Reading {
-    let value = log
+// astats logs its summary at info level and silence as `-inf`; a log without the line is a changed ffmpeg, not silence
+pub(crate) fn true_peak_reading(log: &str) -> io::Result<Reading> {
+    let Some(printed) = log
         .lines()
         .filter_map(|line| line.split("Peak level dB:").nth(1))
         .next_back()
-        .and_then(|value| value.trim().parse::<f64>().ok())
-        .filter(|value| value.is_finite());
-    Reading::from_value(value, Absence::DigitalSilence)
+        .map(str::trim)
+    else {
+        return Err(io::Error::other("astats reported no true peak"));
+    };
+    if printed == "-inf" {
+        return Ok(Reading::absent(Absence::DigitalSilence));
+    }
+    match printed.parse::<f64>() {
+        Ok(value) if value.is_finite() => Ok(Reading::Value { value }),
+        Ok(_) | Err(_) => Err(io::Error::other(format!(
+            "astats reported a true peak of {printed}"
+        ))),
+    }
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -256,11 +266,8 @@ fn peaks_pass(base_arg: &str, dat_path: &Path) -> io::Result<(Vec<f64>, f64)> {
     let started = Instant::now();
     let dat_arg = dat_path.to_string_lossy();
     let finished = run(AUDIOWAVEFORM, &peaks::args(base_arg, &dat_arg))?;
-    if !finished.succeeded {
-        return Err(io::Error::other(format!(
-            "{AUDIOWAVEFORM}: {}",
-            finished.stderr.trim()
-        )));
+    if !finished.succeeded() {
+        return Err(finished.failure(AUDIOWAVEFORM));
     }
     let amplitudes = peaks::amplitudes(&fs::read(dat_path)?)?;
     Ok((amplitudes, started.elapsed().as_secs_f64()))
@@ -268,17 +275,14 @@ fn peaks_pass(base_arg: &str, dat_path: &Path) -> io::Result<(Vec<f64>, f64)> {
 
 fn fingerprint_reading(finished: &subprocess::Finished, out: &Path) -> io::Result<Fingerprint> {
     let analyzer = subprocess::version(FPCALC, "-version");
-    if !finished.succeeded && finished.stderr.contains("Empty fingerprint") {
+    if !finished.succeeded() && finished.stderr.contains("Empty fingerprint") {
         return Ok(Fingerprint::Absent {
             analyzer,
             reason: FingerprintAbsence::TooShort,
         });
     }
-    if !finished.succeeded {
-        return Err(io::Error::other(format!(
-            "{FPCALC}: {}",
-            finished.stderr.trim()
-        )));
+    if !finished.succeeded() {
+        return Err(finished.failure(FPCALC));
     }
     let parsed: serde_json::Value =
         serde_json::from_slice(&finished.stdout).map_err(io::Error::other)?;
@@ -336,67 +340,50 @@ struct Decoded {
 
 fn decode_pass(base: &Path) -> io::Result<Decoded> {
     let started = Instant::now();
-    let Some(mut source) = probe::open(base, &mut Report::default())? else {
-        return Err(io::Error::other("base does not open"));
-    };
-    let (Some(rate), Some(channels)) = (
-        source.params.sample_rate,
-        source
-            .params
-            .channels
-            .as_ref()
-            .map(symphonia::core::audio::Channels::count),
-    ) else {
-        return Err(io::Error::other("base has no rate or channels"));
-    };
+    let (mut decoder, spec) = decode::open_known(base)?;
+    let (rate, channels) = (spec.rate, spec.channels);
     let mut meter = Meter::new(channels, rate).map_err(io::Error::other)?;
     let mut clipping = Clipping {
         run_threshold: CLIP_RUN,
         open_runs: vec![0; channels],
         ..Clipping::default()
     };
-    let layout = if channels == 1 { "mono" } else { "stereo" };
-    let args = [
-        "-nostdin",
-        "-hide_banner",
-        "-nostats",
-        "-v",
-        "info",
-        "-f",
-        "s16le",
-        "-ar",
-        &rate.to_string(),
-        "-ch_layout",
-        layout,
-        "-i",
-        "pipe:0",
-        "-filter_complex",
-        &format!(
-            "[0:a]asplit=2[to_bands][to_peak];{};[to_peak]{},anullsink",
-            bands::filter("to_bands", channels),
-            true_peak_chain(rate)
-        ),
-        "-map",
-        "[bands]",
-        "-f",
-        "f32le",
-        "pipe:1",
-    ]
-    .map(str::to_owned);
-    let mut frames = 0_u64;
+    let mut args = RawInput {
+        pcm: Pcm::S16,
+        rate,
+        channels,
+        log: Log::Info,
+        simd: Simd::On,
+    }
+    .args();
+    args.extend(
+        [
+            "-filter_complex",
+            &format!(
+                "[0:a]asplit=2[to_bands][to_peak];{};[to_peak]{},anullsink",
+                bands::filter("to_bands", channels),
+                true_peak_chain(rate)
+            ),
+            "-map",
+            "[bands]",
+            "-f",
+            "f32le",
+            "pipe:1",
+        ]
+        .map(str::to_owned),
+    );
     let mut hasher = Sha256::new();
     let (levels, log) = run_piped(
         FFMPEG,
         &args,
         |stdin| {
-            let mut wide: Vec<i32> = Vec::new();
             let mut floats: Vec<f64> = Vec::new();
             let mut bytes: Vec<u8> = Vec::new();
             let mut wide_bytes: Vec<u8> = Vec::new();
-            while let Some(buffer) = source.next_buffer().map_err(io::Error::other)? {
-                crate::cancel::check()?;
-                buffer.copy_to_vec_interleaved(&mut wide);
-                frames += (wide.len() / channels) as u64;
+            while let Some(chunk) = decoder.next()? {
+                let Samples::Int(wide) = chunk.samples else {
+                    return Err(io::Error::other("base decodes to float samples"));
+                };
                 floats.clear();
                 bytes.clear();
                 wide_bytes.clear();
@@ -415,14 +402,35 @@ fn decode_pass(base: &Path) -> io::Result<Decoded> {
         },
         bands::reduce,
     )?;
-    clipping.finish(frames, rate);
+    clipping.finish(decoder.frames(), rate);
     Ok(Decoded {
         meter,
         clipping,
         levels,
         rate,
-        true_peak: true_peak_reading(&log),
+        true_peak: true_peak_reading(&log)?,
         pcm_sha256: hex(&hasher.finalize()),
         seconds: started.elapsed().as_secs_f64(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // etherloom takes the ReplayGain peak and playback headroom from this, so a log without the line must not read as silence
+    #[test]
+    fn only_astats_minus_inf_reads_as_digital_silence() {
+        let silent = true_peak_reading("[Parsed_astats_4 @ 0x1] Peak level dB: -inf\n").unwrap();
+        assert!(matches!(
+            silent,
+            Reading::Absent {
+                reason: Absence::DigitalSilence
+            }
+        ));
+        let loud = true_peak_reading("[Parsed_astats_4 @ 0x1] Peak level dB: -0.512345\n").unwrap();
+        assert_eq!(loud.value(), Some(-0.512_345));
+        assert!(true_peak_reading("").is_err());
+        assert!(true_peak_reading("[Parsed_astats_4 @ 0x1] Peak level dB: nan\n").is_err());
+    }
 }

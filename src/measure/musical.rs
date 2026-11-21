@@ -6,8 +6,8 @@ use std::thread;
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use crate::decode::{self, Samples};
 use crate::policy::AnalyzerPolicy;
-use crate::probe::{self, Report};
 use crate::subprocess::{self, run};
 
 const QM_BEATS: &str = "qm-beats";
@@ -111,11 +111,8 @@ pub(crate) fn analyze(base: &Path, out: &Path, policy: &AnalyzerPolicy) -> io::R
 }
 
 fn bpm(finished: &subprocess::Finished, analyzer: String, fold_low: f64) -> io::Result<Bpm> {
-    if !finished.succeeded {
-        return Err(io::Error::other(format!(
-            "{QM_BEATS}: {}",
-            finished.stderr.trim()
-        )));
+    if !finished.succeeded() {
+        return Err(finished.failure(QM_BEATS));
     }
     let beats: Vec<f64> = String::from_utf8_lossy(&finished.stdout)
         .lines()
@@ -142,11 +139,8 @@ fn bpm(finished: &subprocess::Finished, analyzer: String, fold_low: f64) -> io::
 }
 
 fn key_reading(finished: &subprocess::Finished, analyzer: String) -> io::Result<Key> {
-    if !finished.succeeded {
-        return Err(io::Error::other(format!(
-            "{KEYDETECT}: {}",
-            finished.stderr.trim()
-        )));
+    if !finished.succeeded() {
+        return Err(finished.failure(KEYDETECT));
     }
     let stdout = String::from_utf8_lossy(&finished.stdout);
     if stdout.trim().is_empty() {
@@ -173,19 +167,8 @@ fn key_reading(finished: &subprocess::Finished, analyzer: String) -> io::Result<
 
 // Gives up while writing once past the cap, so an 8 h base never lands on disk whole
 fn write_mono_wav(base: &Path, path: &Path, max_seconds: f64) -> io::Result<Option<()>> {
-    let Some(mut source) = probe::open(base, &mut Report::default())? else {
-        return Err(io::Error::other("base does not open"));
-    };
-    let (Some(rate), Some(channels)) = (
-        source.params.sample_rate,
-        source
-            .params
-            .channels
-            .as_ref()
-            .map(symphonia::core::audio::Channels::count),
-    ) else {
-        return Err(io::Error::other("base has no rate or channels"));
-    };
+    let (mut decoder, spec) = decode::open_known(base)?;
+    let (rate, channels) = (spec.rate, spec.channels);
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -199,25 +182,23 @@ fn write_mono_wav(base: &Path, path: &Path, max_seconds: f64) -> io::Result<Opti
         .open(path)?;
     let mut writer = BufWriter::with_capacity(1 << 20, file);
     writer.write_all(&wav_header(rate, 0))?;
-    let mut frames = 0_u64;
-    let mut wide: Vec<i32> = Vec::new();
-    while let Some(buffer) = source.next_buffer().map_err(io::Error::other)? {
-        crate::cancel::check()?;
-        buffer.copy_to_vec_interleaved(&mut wide);
+    while let Some(chunk) = decoder.next()? {
+        let Samples::Int(wide) = chunk.samples else {
+            return Err(io::Error::other("base decodes to float samples"));
+        };
         for frame in wide.chunks_exact(channels) {
             let sum: i32 = frame.iter().map(|sample| sample >> 16).sum();
             let channel_count = i32::try_from(channels).unwrap_or(1);
             let mono = i16::try_from(sum / channel_count).unwrap_or_default();
             writer.write_all(&mono.to_le_bytes())?;
         }
-        frames += (wide.len() / channels) as u64;
-        if frames > max_frames {
+        if decoder.frames() > max_frames {
             drop(writer);
             fs::remove_file(path)?;
             return Ok(None);
         }
     }
-    let data_bytes = u32::try_from(frames * 2).map_err(io::Error::other)?;
+    let data_bytes = u32::try_from(decoder.frames() * 2).map_err(io::Error::other)?;
     let mut file = writer
         .into_inner()
         .map_err(io::IntoInnerError::into_error)?;

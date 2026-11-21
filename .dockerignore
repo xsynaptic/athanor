@@ -1,4 +1,5 @@
-# Only the toolchain pin and the qm-beats source enter the image; target/ and the local audio stay out of the context
+# Only the toolchain pin and the analyzer sources enter the image; target/ and the local audio stay out of the context
 *
 !rust-toolchain.toml
+!native/keydetect.cpp
 !native/qm-beats.cpp

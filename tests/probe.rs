@@ -200,3 +200,32 @@ fn a_header_that_panics_the_reader_is_refused_as_corrupt() {
         );
     }
 }
+
+// The decoder reads the cookie's depth, so a description that claims less must not steer the base onto passthrough
+#[test]
+fn alac_depth_is_the_cookie_s_not_the_caf_description_s() {
+    let signal = Signal::sine(44_100, 44_100, &[997.0, 1499.0], -3.0);
+    let bytes = fixture_gen::caf_alac_s24_claiming_16(&signal).unwrap();
+    let probed = probe_bytes(
+        "probe-bytes",
+        "alac-s24-desc-16.caf",
+        &bytes,
+        &policy::DEFAULT,
+    );
+    assert_eq!(refusal_code(&probed), None);
+    assert_eq!(probed.report.bits_per_sample, Some(24));
+}
+
+// The header walk runs before the first packet, so its CPU counts against the budget like the decode's
+#[test]
+fn a_header_walk_that_spends_the_budget_refuses_as_decode_too_slow() {
+    let mut tight = policy::DEFAULT;
+    tight.decode_budget.grace_cpu_seconds = 0.05;
+    let signal = Signal::sine(44_100, 4_410, &[997.0, 1499.0], -3.0);
+    let plain = fixture_gen::caf_s16_after_unknown_chunks(&signal, 0).unwrap();
+    let probed = probe_bytes("probe-budget", "plain.caf", &plain, &tight);
+    assert_eq!(refusal_code(&probed), None);
+    let walked = fixture_gen::caf_s16_after_unknown_chunks(&signal, 1_000_000).unwrap();
+    let probed = probe_bytes("probe-budget", "unknown-chunks.caf", &walked, &tight);
+    assert_eq!(refusal_code(&probed), Some(RefusalCode::DecodeTooSlow));
+}

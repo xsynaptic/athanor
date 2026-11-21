@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use crate::{quietly, toolbox_pins, workspace_root};
+use crate::{quietly, workspace_root};
 
 const IMAGE: &str = "media-ingest-toolbox";
 // Kept between runs, so a test run does not fetch every crate again
@@ -18,16 +18,12 @@ pub(crate) fn run() -> bool {
             return false;
         }
     };
-    toolbox_pins::match_etherloom(&root) && quietly(&mut build(&root)) && quietly(&mut test(&root))
+    quietly(&mut build(&root)) && quietly(&mut test(&root))
 }
 
 fn build(root: &Path) -> Command {
     let mut command = Command::new("docker");
-    command
-        .args(["build", "--build-context"])
-        .arg(format!("etherloom={}", root.join("../etherloom").display()))
-        .args(["-t", IMAGE, "."])
-        .current_dir(root);
+    command.args(["build", "-t", IMAGE, "."]).current_dir(root);
     command
 }
 

@@ -5,6 +5,11 @@ use crate::pcm::{Endian, Pcm};
 const FLAG_FLOAT: u32 = 1;
 
 pub(crate) fn caf_lpcm(pcm: &Pcm) -> Result<Vec<u8>, Error> {
+    caf_lpcm_after(pcm, 0)
+}
+
+// Zero-length chunks of a type no reader knows, between the description and the data
+pub(crate) fn caf_lpcm_after(pcm: &Pcm, unknown_chunks: usize) -> Result<Vec<u8>, Error> {
     let flags = if pcm.is_float() { FLAG_FLOAT } else { 0 };
     let desc = description(
         pcm,
@@ -18,11 +23,23 @@ pub(crate) fn caf_lpcm(pcm: &Pcm) -> Result<Vec<u8>, Error> {
     let data = pcm.to_bytes(Endian::Big)?;
     let mut file = header();
     push_chunk(&mut file, *b"desc", &desc)?;
+    for _ in 0..unknown_chunks {
+        push_chunk(&mut file, *b"junk", &[])?;
+    }
     push_data(&mut file, &data)?;
     Ok(file)
 }
 
+// afconvert writes 0 bits per channel for ALAC, whose depth lives in the magic cookie
 pub(crate) fn caf_alac(pcm: &Pcm, stream: &AlacStream) -> Result<Vec<u8>, Error> {
+    caf_alac_claiming(pcm, stream, 0)
+}
+
+pub(crate) fn caf_alac_claiming(
+    pcm: &Pcm,
+    stream: &AlacStream,
+    desc_bits: u32,
+) -> Result<Vec<u8>, Error> {
     // kAppleLosslessFormatFlag_*BitSourceData
     let flags = match pcm.bits() {
         16 => 1,
@@ -37,7 +54,7 @@ pub(crate) fn caf_alac(pcm: &Pcm, stream: &AlacStream) -> Result<Vec<u8>, Error>
         flags,
         0,
         u32::try_from(FRAMES_PER_PACKET)?,
-        0,
+        desc_bits,
     );
 
     let packets = i64::try_from(stream.packets.len())?;

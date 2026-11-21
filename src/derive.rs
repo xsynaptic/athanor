@@ -16,16 +16,16 @@ use lofty::tag::TagExt;
 use lofty::tag::items::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use symphonia::core::audio::Channels;
 
 use crate::caller;
+use crate::decode;
+use crate::fault;
+use crate::ffmpeg::{FFMPEG, Log, Pcm, RawInput, Simd};
 use crate::measure::loudness::Reading;
 use crate::output::{self, OutputFile};
 use crate::policy::DerivePolicy;
-use crate::probe::{self, Report};
 use crate::subprocess::run_piped;
 
-const FFMPEG: &str = "ffmpeg";
 // Fixed by ReplayGain 2.0
 const REPLAYGAIN_REFERENCE_LUFS: f64 = -18.0;
 const JPEG_MAGIC: &[u8] = &[0xff, 0xd8, 0xff];
@@ -160,12 +160,12 @@ pub(crate) fn derive(
 
     let id3_options = WriteOptions::new().use_id3v23(true);
     id3.save_to_path(partial(aiff), id3_options)
-        .map_err(io::Error::other)?;
+        .map_err(|error| fault::from_chain(&error))?;
     id3.save_to_path(partial(mp3), id3_options)
-        .map_err(io::Error::other)?;
+        .map_err(|error| fault::from_chain(&error))?;
     vorbis_comments(&job.tags, &replaygain, cover.as_ref())?
         .save_to_path(partial(flac), WriteOptions::new())
-        .map_err(io::Error::other)?;
+        .map_err(|error| fault::from_chain(&error))?;
 
     let mut downloads = Vec::new();
     for (format, name) in files {
@@ -378,40 +378,17 @@ fn id3v2(tags: &Tags, replaygain: &ReplayGain, cover: Option<&CoverImage>) -> io
 
 // ffmpeg writes no tags, so lofty's are the only ones
 fn encode(base: &Path, aiff: &Path, mp3: &Path, policy: &DerivePolicy) -> io::Result<u64> {
-    let Some(mut source) = probe::open(base, &mut Report::default())? else {
-        return Err(caller::error("base does not open"));
-    };
-    let (Some(rate), Some(channels)) = (
-        source.params.sample_rate,
-        source.params.channels.as_ref().map(Channels::count),
-    ) else {
-        return Err(caller::error("base has no rate or channels"));
-    };
-    let layout = if channels == 1 { "mono" } else { "stereo" };
+    let (mut decoder, spec) = decode::open_known(base)?;
     let bitexact = ["-fflags", "+bitexact", "-flags:a", "+bitexact"];
-    let mut args: Vec<String> = [
-        "-nostdin",
-        "-hide_banner",
-        "-nostats",
-        "-v",
-        "error",
-        "-f",
-        "s16le",
-        "-ar",
-        &rate.to_string(),
-        "-ch_layout",
-        layout,
-        "-i",
-        "pipe:0",
-        "-map",
-        "0:a",
-        "-c:a",
-        "pcm_s16be",
-        "-write_id3v2",
-        "0",
-    ]
-    .map(str::to_owned)
-    .to_vec();
+    let mut args = RawInput {
+        pcm: Pcm::S16,
+        rate: spec.rate,
+        channels: spec.channels,
+        log: Log::Error,
+        simd: Simd::On,
+    }
+    .args();
+    args.extend(["-map", "0:a", "-c:a", "pcm_s16be", "-write_id3v2", "0"].map(str::to_owned));
     args.extend(bitexact.map(str::to_owned));
     args.extend(["-f".to_owned(), "aiff".to_owned(), "-y".to_owned()]);
     args.push(aiff.to_string_lossy().into_owned());
@@ -437,28 +414,13 @@ fn encode(base: &Path, aiff: &Path, mp3: &Path, policy: &DerivePolicy) -> io::Re
     args.extend(bitexact.map(str::to_owned));
     args.extend(["-f".to_owned(), "mp3".to_owned(), "-y".to_owned()]);
     args.push(mp3.to_string_lossy().into_owned());
-    let mut frames = 0_u64;
     run_piped(
         FFMPEG,
         &args,
-        |stdin| {
-            let mut samples: Vec<i16> = Vec::new();
-            let mut bytes: Vec<u8> = Vec::new();
-            while let Some(buffer) = source.next_buffer().map_err(io::Error::other)? {
-                crate::cancel::check()?;
-                frames += u64::try_from(buffer.frames()).unwrap_or(u64::MAX);
-                buffer.copy_to_vec_interleaved(&mut samples);
-                bytes.clear();
-                for sample in &samples {
-                    bytes.extend_from_slice(&sample.to_le_bytes());
-                }
-                stdin.write_all(&bytes)?;
-            }
-            Ok(())
-        },
+        |stdin| decoder.write_s16(stdin),
         |stdout| io::copy(stdout, &mut io::sink()).map(|_| ()),
     )?;
-    Ok(frames)
+    Ok(decoder.frames())
 }
 
 const MP3_FRAME_SAMPLES: u64 = 1152;

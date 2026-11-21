@@ -3,7 +3,13 @@ mod base;
 mod caller;
 mod cancel;
 mod commit;
+mod decode;
 mod derive;
+#[cfg(test)]
+#[path = "../tests/support/fake_ffmpeg.rs"]
+mod fake_ffmpeg;
+mod fault;
+mod ffmpeg;
 mod manifest;
 pub mod measure;
 pub mod notice;
