@@ -42,7 +42,7 @@ fn ingest(name: &str, mode: &str) -> Run {
     path.push(":");
     path.push(env::var_os("PATH").unwrap_or_default());
     let out = directory.join("out");
-    let mut command = Command::new(cargo_bin!("media-ingest"));
+    let mut command = Command::new(cargo_bin!("athanor"));
     command
         .arg("ingest")
         .arg(&upload)

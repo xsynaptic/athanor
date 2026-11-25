@@ -66,7 +66,7 @@ debug = "line-tables-only"
 overflow-checks = true
 
 [package]
-name = "media-ingest"
+name = "athanor"
 version = "0.2.0"
 description = "Validates an untrusted lossless upload and produces a normalized base, its measurements, the stream and the downloads"
 edition.workspace = true

@@ -349,7 +349,7 @@ impl Spec {
                 *byte = !*byte;
             }
             Alteration::Id3v2Prefix => {
-                let mut prefixed = id3::id3v2_tag("media-ingest fixture")?;
+                let mut prefixed = id3::id3v2_tag("athanor fixture")?;
                 prefixed.append(&mut bytes);
                 bytes = prefixed;
             }

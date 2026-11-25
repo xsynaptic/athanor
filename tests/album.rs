@@ -1,6 +1,6 @@
+use athanor::album::{self, TrackLoudness};
+use athanor::measure::loudness::{Loudness, Meter, Reading};
 use fixture_gen::{Samples, Signal, seconds_to_frames};
-use media_ingest::album::{self, TrackLoudness};
-use media_ingest::measure::loudness::{Loudness, Meter, Reading};
 
 const RATE: u32 = 44_100;
 // Steady tones leave only the blocks straddling the join to move the merge

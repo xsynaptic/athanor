@@ -3,7 +3,7 @@ use std::process::Command;
 
 use crate::{quietly, workspace_root};
 
-const IMAGE: &str = "media-ingest";
+const IMAGE: &str = "athanor";
 
 pub(crate) fn build() -> bool {
     let root = workspace_root();

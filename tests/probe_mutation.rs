@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
+use athanor::policy;
 use fixture_gen::{Fixture, Kind};
-use media_ingest::policy;
 use proptest::prelude::*;
 use proptest::sample::Index;
 use proptest::test_runner::{Config, RngSeed};
@@ -75,7 +75,7 @@ proptest! {
             reason = "Probe reads a path, so the mutated fixture goes to a scratch file"
         )]
         std::fs::write(&path, &bytes).unwrap();
-        let probed = media_ingest::probe::probe(&path, &policy::DEFAULT);
+        let probed = athanor::probe::probe(&path, &policy::DEFAULT);
         prop_assert!(probed.is_ok(), "{}: {:?}", fixture.name, probed.err());
     }
 }

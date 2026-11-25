@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
+use athanor::notice::{RefusalCode, WarningCode};
+use athanor::policy;
+use athanor::probe::{Probed, Verdict};
 use fixture_gen::{Kind, Samples, Signal};
-use media_ingest::notice::{RefusalCode, WarningCode};
-use media_ingest::policy;
-use media_ingest::probe::{Probed, Verdict};
 
 #[expect(
     clippy::disallowed_methods,
@@ -14,7 +14,7 @@ fn probe_bytes(directory: &str, name: &str, bytes: &[u8], policy: &policy::Polic
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join(name);
     std::fs::write(&path, bytes).unwrap();
-    media_ingest::probe::probe(&path, policy).unwrap()
+    athanor::probe::probe(&path, policy).unwrap()
 }
 
 fn probe_fixture(directory: &str, name: &str) -> Probed {
@@ -29,7 +29,7 @@ fn refusal_code(probed: &Probed) -> Option<RefusalCode> {
     }
 }
 
-fn warnings(probed: &Probed) -> &[media_ingest::notice::Warning] {
+fn warnings(probed: &Probed) -> &[athanor::notice::Warning] {
     match &probed.verdict {
         Verdict::Accepted { warnings } => warnings,
         Verdict::Refused { .. } => &[],

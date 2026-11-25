@@ -3,9 +3,9 @@ use std::process::Command;
 
 use crate::{quietly, workspace_root};
 
-const IMAGE: &str = "media-ingest-toolbox";
+const IMAGE: &str = "athanor-toolbox";
 // Kept between runs, so a test run does not fetch every crate again
-const REGISTRY_VOLUME: &str = "media-ingest-cargo-registry";
+const REGISTRY_VOLUME: &str = "athanor-cargo-registry";
 // Apart from the host's target/, whose binaries are built for macOS
 const TARGET_DIR: &str = "/work/target/toolbox";
 

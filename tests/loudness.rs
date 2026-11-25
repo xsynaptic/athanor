@@ -1,5 +1,5 @@
+use athanor::measure::loudness::{Absence, Meter, Reading};
 use fixture_gen::ebu::{self, Expected, Measure};
-use media_ingest::measure::loudness::{Absence, Meter, Reading};
 
 const RATE: u32 = 44_100;
 // A 400 ms window lands within 0.5 ms of a burst at a 1 ms hop, a 3 s window within 5 ms at 10 ms; both under 0.01 dB

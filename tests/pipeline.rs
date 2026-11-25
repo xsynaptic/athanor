@@ -8,12 +8,12 @@ use std::sync::{Mutex, OnceLock};
 use std::thread;
 
 use assert_cmd::cargo::cargo_bin_cmd;
+use athanor::measure::loudness::{Meter, Reading};
+use athanor::{policy, probe};
 use fixture_gen::ebu::{self, Expected};
 use fixture_gen::{BeatPattern, Kind, Samples, Signal};
 use lofty::file::TaggedFileExt;
 use lofty::tag::{Accessor, ItemKey};
-use media_ingest::measure::loudness::{Meter, Reading};
-use media_ingest::{policy, probe};
 use serde_json::{Value, json};
 
 const MANIFEST: &str = "manifest.json";
@@ -56,10 +56,7 @@ fn write(directory: &Path, name: &str, bytes: &[u8]) -> PathBuf {
 fn schemas() -> &'static Value {
     static SCHEMAS: OnceLock<Value> = OnceLock::new();
     SCHEMAS.get_or_init(|| {
-        let output = cargo_bin_cmd!("media-ingest")
-            .arg("schema")
-            .output()
-            .unwrap();
+        let output = cargo_bin_cmd!("athanor").arg("schema").output().unwrap();
         assert!(output.status.success());
         serde_json::from_slice(&output.stdout).unwrap()
     })
@@ -76,7 +73,7 @@ fn assert_valid(contract: &str, instance: &Value) {
 
 // Every manifest the suite reads is checked against the schema etherloom validates with
 fn run(contract: &str, args: &[&Path], out: &Path) -> Value {
-    let output = cargo_bin_cmd!("media-ingest")
+    let output = cargo_bin_cmd!("athanor")
         .arg(contract)
         .args(args)
         .arg("--out")
@@ -603,7 +600,7 @@ fn derive(base: &Path, job: &Value, out: &Path) -> (Value, PathBuf) {
         job_path.file_name().unwrap().to_str().unwrap(),
         &serde_json::to_vec(job).unwrap(),
     );
-    let output = cargo_bin_cmd!("media-ingest")
+    let output = cargo_bin_cmd!("athanor")
         .arg("derive")
         .arg(base)
         .arg("--job")

@@ -121,6 +121,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "athanor"
+version = "0.2.0"
+dependencies = [
+ "assert_cmd",
+ "clap",
+ "ebur128",
+ "fixture-gen",
+ "insta",
+ "jsonschema",
+ "lofty",
+ "proptest",
+ "rustix",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "signal-hook",
+ "symphonia",
+ "symphonia-common",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "audio-codec-algorithms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -851,30 +875,6 @@ checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
 dependencies = [
  "cfg-if",
  "digest 0.10.7",
-]
-
-[[package]]
-name = "media-ingest"
-version = "0.2.0"
-dependencies = [
- "assert_cmd",
- "clap",
- "ebur128",
- "fixture-gen",
- "insta",
- "jsonschema",
- "lofty",
- "proptest",
- "rustix",
- "schemars",
- "serde",
- "serde_json",
- "sha2",
- "signal-hook",
- "symphonia",
- "symphonia-common",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

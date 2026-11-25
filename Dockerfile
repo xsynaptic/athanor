@@ -114,9 +114,9 @@ COPY fixture-gen fixture-gen
 COPY xtask xtask
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
   --mount=type=cache,target=/work/target \
-  cargo build --release --locked --package media-ingest --bin media-ingest \
-  && cp target/release/media-ingest /usr/local/bin/media-ingest
+  cargo build --release --locked --package athanor --bin athanor \
+  && cp target/release/athanor /usr/local/bin/athanor
 
 FROM runtime AS image
-COPY --from=build /usr/local/bin/media-ingest /usr/local/bin/media-ingest
-ENTRYPOINT ["media-ingest"]
+COPY --from=build /usr/local/bin/athanor /usr/local/bin/athanor
+ENTRYPOINT ["athanor"]

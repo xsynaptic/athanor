@@ -41,7 +41,7 @@ fn an_accepted_probe_exits_0_with_stage_events_and_its_manifest() {
     let directory = scratch("accepted");
     let input = write_fixture(&directory, "flac-s16.flac");
     let out = directory.join("out");
-    let assert = cargo_bin_cmd!("media-ingest")
+    let assert = cargo_bin_cmd!("athanor")
         .arg("probe")
         .arg(&input)
         .arg("--out")
@@ -61,7 +61,7 @@ fn an_accepted_probe_exits_0_with_stage_events_and_its_manifest() {
     assert!(events[1]["seconds"].as_f64().unwrap() >= 0.0);
     let manifest = manifest(&out);
     assert_eq!(manifest["schema_version"], 2);
-    assert_eq!(manifest["tool"]["name"], "media-ingest");
+    assert_eq!(manifest["tool"]["name"], "athanor");
     assert_eq!(manifest["tool"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(manifest["outcome"], "accepted");
     assert_eq!(manifest["warnings"], serde_json::json!([]));
@@ -73,7 +73,7 @@ fn a_refused_upload_exits_65_with_its_manifest() {
     let directory = scratch("refused");
     let input = write_fixture(&directory, "rf64-s16.wav");
     let out = directory.join("out");
-    cargo_bin_cmd!("media-ingest")
+    cargo_bin_cmd!("athanor")
         .arg("ingest")
         .arg(&input)
         .arg("--out")
@@ -101,7 +101,7 @@ fn an_upload_of_unknown_chunks_leaves_stderr_quiet() {
         fixture_gen::caf_s16_after_unknown_chunks(&signal, 100_000).unwrap(),
     )
     .unwrap();
-    let output = cargo_bin_cmd!("media-ingest")
+    let output = cargo_bin_cmd!("athanor")
         .arg("probe")
         .arg(&input)
         .arg("--out")
@@ -114,10 +114,7 @@ fn an_upload_of_unknown_chunks_leaves_stderr_quiet() {
 
 #[test]
 fn help_exits_0() {
-    cargo_bin_cmd!("media-ingest")
-        .arg("--help")
-        .assert()
-        .code(0);
+    cargo_bin_cmd!("athanor").arg("--help").assert().code(0);
 }
 
 #[test]
@@ -125,7 +122,7 @@ fn a_usage_error_exits_64_without_a_manifest() {
     let directory = scratch("usage");
     let input = write_fixture(&directory, "flac-s16.flac");
     let out = directory.join("out");
-    cargo_bin_cmd!("media-ingest")
+    cargo_bin_cmd!("athanor")
         .arg("probe")
         .arg(&input)
         .arg("--out")
@@ -150,7 +147,7 @@ fn a_missing_upload_exits_64_and_removes_a_stale_manifest() {
     let directory = scratch("missing");
     let out = directory.join("out");
     stale_manifest(&out);
-    cargo_bin_cmd!("media-ingest")
+    cargo_bin_cmd!("athanor")
         .arg("probe")
         .arg(directory.join("missing.flac"))
         .arg("--out")
@@ -163,7 +160,7 @@ fn a_missing_upload_exits_64_and_removes_a_stale_manifest() {
 #[test]
 fn a_directory_as_the_upload_exits_64() {
     let directory = scratch("directory-upload");
-    cargo_bin_cmd!("media-ingest")
+    cargo_bin_cmd!("athanor")
         .arg("ingest")
         .arg(&directory)
         .arg("--out")
@@ -180,7 +177,7 @@ fn an_internal_error_exits_70_and_removes_a_stale_manifest() {
     let out = directory.join("out");
     stale_manifest(&out);
     fs::create_dir_all(out.join("manifest.partial")).unwrap();
-    cargo_bin_cmd!("media-ingest")
+    cargo_bin_cmd!("athanor")
         .arg("probe")
         .arg(&input)
         .arg("--out")
@@ -206,7 +203,7 @@ fn derive_exits(name: &str, job: &Value, cover: Option<&[u8]>) -> i32 {
     }
     fs::write(&job_path, serde_json::to_vec(&job).unwrap()).unwrap();
     let out = directory.join("out");
-    let output = cargo_bin_cmd!("media-ingest")
+    let output = cargo_bin_cmd!("athanor")
         .arg("derive")
         .arg(&base)
         .arg("--job")
@@ -288,7 +285,7 @@ fn derive_on_a_missing_base_exits_64() {
     let directory = scratch("missing-base");
     let job_path = directory.join("job.json");
     fs::write(&job_path, serde_json::to_vec(&job("2012-05-01")).unwrap()).unwrap();
-    cargo_bin_cmd!("media-ingest")
+    cargo_bin_cmd!("athanor")
         .arg("derive")
         .arg(directory.join("base.flac"))
         .arg("--job")
@@ -312,7 +309,7 @@ fn album_over_a_refused_ingest_manifest_exits_64() {
         br#"{"schema_version":1,"outcome":"refused","refusal":{"code":"empty","detail":""}}"#,
     )
     .unwrap();
-    cargo_bin_cmd!("media-ingest")
+    cargo_bin_cmd!("athanor")
         .arg("album")
         .arg(&track)
         .arg("--out")
@@ -324,10 +321,7 @@ fn album_over_a_refused_ingest_manifest_exits_64() {
 // The shape test: a change to any manifest, the derive job or the progress events shows up as a diff to accept
 #[test]
 fn schema_prints_every_contract() {
-    let assert = cargo_bin_cmd!("media-ingest")
-        .arg("schema")
-        .assert()
-        .code(0);
+    let assert = cargo_bin_cmd!("athanor").arg("schema").assert().code(0);
     let printed = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
     let schemas: Value = serde_json::from_str(&printed).unwrap();
     let names: Vec<&str> = schemas
@@ -367,7 +361,7 @@ fn sigterm_exits_75_without_a_manifest() {
             .success()
     );
     let out = directory.join("out");
-    let mut child = Command::new(cargo_bin!("media-ingest"))
+    let mut child = Command::new(cargo_bin!("athanor"))
         .arg("album")
         .arg(&fifo)
         .arg("--out")

@@ -1,11 +1,11 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use athanor::notice::RefusalCode;
+use athanor::policy;
+use athanor::probe::{Md5, Probed, Verdict};
 use fixture_gen::ebu::{self, Expected};
 use fixture_gen::{Fixture, Kind, Samples};
-use media_ingest::notice::RefusalCode;
-use media_ingest::policy;
-use media_ingest::probe::{Md5, Probed, Verdict};
 use sha2::{Digest, Sha256};
 
 fn fixtures_of(kind: impl Fn(Kind) -> bool) -> Result<Vec<Fixture>, fixture_gen::Error> {
@@ -28,7 +28,7 @@ fn probe(fixture: &Fixture) -> Probed {
 }
 
 fn probe_path(path: &Path) -> Probed {
-    media_ingest::probe::probe(path, &policy::DEFAULT).unwrap()
+    athanor::probe::probe(path, &policy::DEFAULT).unwrap()
 }
 
 fn refusal(probed: &Probed) -> Option<RefusalCode> {
