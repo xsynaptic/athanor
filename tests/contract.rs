@@ -60,7 +60,7 @@ fn an_accepted_probe_exits_0_with_stage_events_and_its_manifest() {
     assert_eq!(events[1]["event"], "stage_finished");
     assert!(events[1]["seconds"].as_f64().unwrap() >= 0.0);
     let manifest = manifest(&out);
-    assert_eq!(manifest["schema_version"], 1);
+    assert_eq!(manifest["schema_version"], 2);
     assert_eq!(manifest["tool"]["name"], "media-ingest");
     assert_eq!(manifest["tool"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(manifest["outcome"], "accepted");
@@ -232,6 +232,7 @@ fn job(date: &str) -> Value {
     let reading = serde_json::json!({ "state": "absent", "reason": "digital_silence" });
     serde_json::json!({
         "base_sha256": base_sha256(),
+        "renditions": ["flac"],
         "tags": { "title": "Fixture", "date": date },
         "track_loudness": { "integrated_lufs": reading, "true_peak_dbtp": reading },
         "album_loudness": null,
@@ -248,7 +249,22 @@ fn derive_caller_errors_exit_64() {
     let mut other_base = job("2012-05-01");
     other_base["base_sha256"] = Value::from("0".repeat(64));
     assert_eq!(derive_exits("other-base", &other_base, None), 64);
+    for (name, renditions) in [
+        ("no-renditions", serde_json::json!([])),
+        (
+            "rendition-twice",
+            serde_json::json!(["flac", "mp3", "flac"]),
+        ),
+        ("unknown-rendition", serde_json::json!(["wav"])),
+    ] {
+        let mut selection = job("2012-05-01");
+        selection["renditions"] = renditions;
+        assert_eq!(derive_exits(name, &selection, None), 64, "{name}");
+    }
     assert_eq!(derive_exits("bad-date", &job("the first of may"), None), 64);
+    let mut no_tempo = job("2012-05-01");
+    no_tempo["tags"]["bpm"] = Value::from(0.0);
+    assert_eq!(derive_exits("bad-bpm", &no_tempo, None), 64);
     assert_eq!(
         derive_exits("not-a-jpeg", &job("2012-05-01"), Some(b"GIF89a")),
         64

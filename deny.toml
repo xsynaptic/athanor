@@ -82,7 +82,6 @@ allow-build-scripts = [
     { crate = "serde_core" },
     { crate = "serde_json" },
     { crate = "signal-hook" },
-    { crate = "thiserror" },
     { crate = "unicode-general-category" },
     { crate = "zerocopy" },
     { crate = "zmij" },

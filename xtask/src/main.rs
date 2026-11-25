@@ -5,6 +5,7 @@
 )]
 
 mod fixtures;
+mod image;
 mod local_fixtures;
 mod test_full;
 
@@ -13,7 +14,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "usage: cargo xtask <check|fix|test-full|audit|fixtures|local-fixtures>";
+const USAGE: &str = "usage: cargo xtask <check|fix|test-full|image|audit|fixtures|local-fixtures>";
 
 const CHECK_STEPS: &[&[&str]] = &[
     &["fmt", "--all", "--check"],
@@ -60,6 +61,7 @@ fn main() -> ExitCode {
         Some("check") => run_steps(CHECK_STEPS),
         Some("fix") => run_steps(FIX_STEPS) && run_steps(CHECK_STEPS),
         Some("test-full") => test_full::run(),
+        Some("image") => image::build(),
         Some("audit") => run_steps(AUDIT_STEPS),
         Some("fixtures") => fixtures::write(),
         Some("local-fixtures") => local_fixtures::cut(),

@@ -1,0 +1,18 @@
+{
+ "formatVersion": 2,
+ "mode": "overall",
+ "pairCount": 31008,
+ "rmsRange": [
+  151,
+  212
+ ],
+ "sampleRate": 44100,
+ "bands": {
+  "medians": [
+   181,
+   1,
+   1
+  ]
+ },
+ "overview": "wMDAwL+/wMDAwMC/v8DAwMC/v7++vr6+vcDAwMC/v8DAwMDAv7/AwMDAv7+/vr6+vr3AwMDAv7/AwMDAwL+/wMDAwL+/v76+vr69wMDAwL+/wMDAwMC/v8DAwMC/v7++vr6+vcDAwMC/v8DAwMDAv7/AwMDAv7+/vr69vr3AwMDAv7/AwMDAwL+/wMDAwL+/v76+vb69wMDAwL+/wMDAwMC/v8DAwMC/v7++vr2+vcDAwMC/v8DAwMDAv7/AwMDAv7+/vr69vr3AwMDAv7/AwMDAwL+/wMDAwL+/v76+vb69wMDAwL+/wMDAwMC/v8DAwMC/v7++vr2+vcDAwMC/v8DAwMDAv7/AwMDAv7+/vr69vr3AwMDAv7/AwMDAwL+/wMDAwL+/v76+vb69wMDAwL+/wMDAwMC/v8DAwMC/v7++vr2+vcDAwMC/v8DAwMDAv7/AwMDAv7+/vr69vr3AwMDAv7/AwMDAwL+/wMDAwL+/v76+vb69wMDAwL+/wMDAwMC/v8DAwMC/v7++vr2+vQ=="
+}

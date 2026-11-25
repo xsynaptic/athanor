@@ -67,7 +67,7 @@ overflow-checks = true
 
 [package]
 name = "media-ingest"
-version = "0.1.0"
+version = "0.2.0"
 description = "Validates an untrusted lossless upload and produces a normalized base, its measurements, the stream and the downloads"
 edition.workspace = true
 license.workspace = true

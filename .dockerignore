@@ -1,5 +1,13 @@
-# Only the toolchain pin and the analyzer sources enter the image; target/ and the local audio stay out of the context
+# Only what the tools and the release binary build from enters the context; target/ and the local audio stay out
 *
 !rust-toolchain.toml
 !native/keydetect.cpp
 !native/qm-beats.cpp
+!Cargo.toml
+!Cargo.lock
+!.cargo/config.toml
+!src/
+!fixture-gen/Cargo.toml
+!fixture-gen/src/
+!xtask/Cargo.toml
+!xtask/src/

@@ -1,17 +1,15 @@
-mod bands;
 pub mod loudness;
 mod musical;
-mod peaks;
+mod wavedata;
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::io;
 use std::path::Path;
 use std::thread;
 use std::time::Instant;
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::commit::commit;
@@ -19,23 +17,19 @@ use crate::decode::{self, Samples};
 use crate::ffmpeg::{FFMPEG, Log, Pcm, RawInput, Simd};
 use crate::notice::{Notice, Warning, WarningCode};
 use crate::output::{OutputFile, hex};
-use crate::policy::AnalyzerPolicy;
+use crate::policy::{FingerprintPolicy, Policy, WaveformPolicy};
+use crate::recipe;
 use crate::subprocess::{self, run, run_piped};
 
 use loudness::{Absence, Loudness, Meter, Reading};
 use musical::{Bpm, Key};
 
-const AUDIOWAVEFORM: &str = "audiowaveform";
 const FPCALC: &str = "fpcalc";
-const CHROMAPRINT_ALGORITHM: u32 = 2;
 const NEAR_SILENT_DBFS: f64 = -60.0;
 const CLIP_RUN: u32 = 3;
 // Audibility follows density; an estimate until the deferred listening test
 const CLIP_RUNS_PER_MINUTE: f64 = 10.0;
 const LONGEST_COUNTED_RUN: u32 = 64;
-const PEAKS_FILE: &str = "peaks.dat";
-const BANDS_FILE: &str = "bands.bin";
-const FINGERPRINT_FILE: &str = "fingerprint.json";
 
 // 4x can miss a peak near Nyquist by 0.1 dB
 pub(crate) fn true_peak_chain(rate: u32) -> String {
@@ -72,8 +66,7 @@ pub(crate) struct Measurements {
     pub(crate) pcm_sha256: String,
     pub(crate) loudness: Loudness,
     pub(crate) clipping: Clipping,
-    pub(crate) peaks: Peaks,
-    pub(crate) bands: Bands,
+    pub(crate) waveform: Waveform,
     pub(crate) fingerprint: Fingerprint,
     pub(crate) bpm: Bpm,
     pub(crate) key: Key,
@@ -135,31 +128,27 @@ impl Clipping {
 }
 
 #[derive(Serialize, JsonSchema)]
-pub(crate) struct Peaks {
-    pub(crate) analyzer: String,
+pub(crate) struct Waveform {
     pub(crate) file: OutputFile,
-    pub(crate) pairs: usize,
-    pub(crate) overview: Vec<f64>,
-}
-
-#[derive(Serialize, JsonSchema)]
-pub(crate) struct Bands {
+    pub(crate) recipe: String,
     pub(crate) analyzer: String,
-    pub(crate) file: OutputFile,
-    pub(crate) frames: usize,
+    #[serde(flatten)]
+    pub(crate) facts: wavedata::Facts,
 }
 
 #[derive(Serialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub(crate) enum Fingerprint {
     Value {
+        recipe: String,
         analyzer: String,
         algorithm: u32,
-        file: OutputFile,
+        // fpcalc's compressed form, which AcoustID's API takes; the raw integers decode from it
+        fingerprint: String,
         duration_seconds: f64,
-        items: usize,
     },
     Absent {
+        recipe: String,
         analyzer: String,
         reason: FingerprintAbsence,
     },
@@ -175,8 +164,7 @@ pub(crate) enum FingerprintAbsence {
 #[derive(Serialize, JsonSchema, Default)]
 #[schemars(rename = "MeasureTimings")]
 pub(crate) struct Timings {
-    pub(crate) decode_loudness_bands: f64,
-    pub(crate) peaks: f64,
+    pub(crate) decode_loudness_waveform: f64,
     pub(crate) fingerprint: f64,
     pub(crate) bpm_key: f64,
     pub(crate) total: f64,
@@ -185,31 +173,25 @@ pub(crate) struct Timings {
 pub(crate) fn measure(
     base: &Path,
     out: &Path,
-    analyzers: &AnalyzerPolicy,
+    policy: &Policy,
 ) -> io::Result<(Measurements, Vec<Warning>)> {
     let started = Instant::now();
     let base_arg = base.to_string_lossy().into_owned();
-    let dat_path = out.join(PEAKS_FILE);
 
-    let (decoded, peaks, fingerprint, musical) = thread::scope(|scope| {
+    let (decoded, fingerprint, musical) = thread::scope(|scope| {
         let musical = scope.spawn(|| {
             let started = Instant::now();
-            let readings = musical::analyze(base, out, analyzers)?;
+            let readings = musical::analyze(base, out, &policy.analyzers)?;
             Ok::<_, io::Error>((readings, started.elapsed().as_secs_f64()))
         });
-        let peaks = scope.spawn(|| peaks_pass(&base_arg, &dat_path));
         let fingerprint = scope.spawn(|| {
             let started = Instant::now();
-            let args = ["-raw", "-signed", "-json", "-length", "0", &base_arg].map(str::to_owned);
-            let finished = run(FPCALC, &args)?;
+            let finished = run(FPCALC, &fingerprint_args(&policy.fingerprint, &base_arg))?;
             Ok::<_, io::Error>((finished, started.elapsed().as_secs_f64()))
         });
-        let decoded = decode_pass(base);
+        let decoded = decode_pass(base, &policy.waveform);
         (
             decoded,
-            peaks
-                .join()
-                .unwrap_or_else(|_| Err(io::Error::other("peaks thread panicked"))),
             fingerprint
                 .join()
                 .unwrap_or_else(|_| Err(io::Error::other("fingerprint thread panicked"))),
@@ -219,15 +201,17 @@ pub(crate) fn measure(
         )
     });
     let decoded = decoded?;
-    let (amplitudes, peaks_seconds) = peaks?;
     let (fingerprint_run, fingerprint_seconds) = fingerprint?;
     let ((bpm, key), bpm_key_seconds) = musical?;
 
-    commit(
-        &out.join(BANDS_FILE),
-        &bands::file(&decoded.levels, decoded.rate),
+    let (file, facts) = wavedata::write(
+        decoded.pairs,
+        &decoded.bands,
+        decoded.rate,
+        &policy.waveform,
     )?;
-    let fingerprint = fingerprint_reading(&fingerprint_run, out)?;
+    commit(&out.join(wavedata::FILE), &file)?;
+    let fingerprint = fingerprint_reading(&fingerprint_run, &policy.fingerprint)?;
     let ffmpeg = subprocess::version(FFMPEG, "-version");
     let loudness = decoded
         .meter
@@ -237,23 +221,17 @@ pub(crate) fn measure(
         pcm_sha256: decoded.pcm_sha256,
         loudness,
         clipping: decoded.clipping,
-        peaks: Peaks {
-            analyzer: subprocess::version(AUDIOWAVEFORM, "--version"),
-            file: OutputFile::read(out, PEAKS_FILE)?,
-            pairs: amplitudes.len(),
-            overview: peaks::overview(&amplitudes),
-        },
-        bands: Bands {
+        waveform: Waveform {
+            file: OutputFile::read(out, wavedata::FILE)?,
+            recipe: recipe::of(&policy.waveform)?,
             analyzer: ffmpeg,
-            file: OutputFile::read(out, BANDS_FILE)?,
-            frames: decoded.levels.len() / bands::BAND_COUNT,
+            facts,
         },
         fingerprint,
         bpm,
         key,
         seconds: Timings {
-            decode_loudness_bands: decoded.seconds,
-            peaks: peaks_seconds,
+            decode_loudness_waveform: decoded.seconds,
             fingerprint: fingerprint_seconds,
             bpm_key: bpm_key_seconds,
             total: started.elapsed().as_secs_f64(),
@@ -262,21 +240,34 @@ pub(crate) fn measure(
     Ok((measurements, warnings))
 }
 
-fn peaks_pass(base_arg: &str, dat_path: &Path) -> io::Result<(Vec<f64>, f64)> {
-    let started = Instant::now();
-    let dat_arg = dat_path.to_string_lossy();
-    let finished = run(AUDIOWAVEFORM, &peaks::args(base_arg, &dat_arg))?;
-    if !finished.succeeded() {
-        return Err(finished.failure(AUDIOWAVEFORM));
-    }
-    let amplitudes = peaks::amplitudes(&fs::read(dat_path)?)?;
-    Ok((amplitudes, started.elapsed().as_secs_f64()))
+fn fingerprint_args(policy: &FingerprintPolicy, base: &str) -> Vec<String> {
+    [
+        "-json",
+        "-algorithm",
+        &policy.algorithm.to_string(),
+        "-length",
+        &policy.length_seconds.to_string(),
+        base,
+    ]
+    .map(str::to_owned)
+    .to_vec()
 }
 
-fn fingerprint_reading(finished: &subprocess::Finished, out: &Path) -> io::Result<Fingerprint> {
+#[derive(Deserialize)]
+struct Printed {
+    duration: f64,
+    fingerprint: String,
+}
+
+fn fingerprint_reading(
+    finished: &subprocess::Finished,
+    policy: &FingerprintPolicy,
+) -> io::Result<Fingerprint> {
     let analyzer = subprocess::version(FPCALC, "-version");
+    let recipe = recipe::of(policy)?;
     if !finished.succeeded() && finished.stderr.contains("Empty fingerprint") {
         return Ok(Fingerprint::Absent {
+            recipe,
             analyzer,
             reason: FingerprintAbsence::TooShort,
         });
@@ -284,21 +275,13 @@ fn fingerprint_reading(finished: &subprocess::Finished, out: &Path) -> io::Resul
     if !finished.succeeded() {
         return Err(finished.failure(FPCALC));
     }
-    let parsed: serde_json::Value =
-        serde_json::from_slice(&finished.stdout).map_err(io::Error::other)?;
-    commit(&out.join(FINGERPRINT_FILE), &finished.stdout)?;
+    let printed: Printed = serde_json::from_slice(&finished.stdout).map_err(io::Error::other)?;
     Ok(Fingerprint::Value {
+        recipe,
         analyzer,
-        algorithm: CHROMAPRINT_ALGORITHM,
-        file: OutputFile::read(out, FINGERPRINT_FILE)?,
-        duration_seconds: parsed
-            .get("duration")
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or_default(),
-        items: parsed
-            .get("fingerprint")
-            .and_then(serde_json::Value::as_array)
-            .map_or(0, Vec::len),
+        algorithm: policy.algorithm,
+        fingerprint: printed.fingerprint,
+        duration_seconds: printed.duration,
     })
 }
 
@@ -331,27 +314,24 @@ fn warnings(clipping: &Clipping, loudness: &Loudness) -> Vec<Warning> {
 struct Decoded {
     meter: Meter,
     clipping: Clipping,
-    levels: Vec<u8>,
+    pairs: wavedata::Pairs,
+    bands: wavedata::BandLevels,
     rate: u32,
     true_peak: Reading,
     pcm_sha256: String,
     seconds: f64,
 }
 
-fn decode_pass(base: &Path) -> io::Result<Decoded> {
+// ffmpeg always takes two channels, a mono base as `L = R`, so the waveform has one path and the true peak reads the same
+fn decode_pass(base: &Path, waveform: &WaveformPolicy) -> io::Result<Decoded> {
     let started = Instant::now();
     let (mut decoder, spec) = decode::open_known(base)?;
     let (rate, channels) = (spec.rate, spec.channels);
     let mut meter = Meter::new(channels, rate).map_err(io::Error::other)?;
-    let mut clipping = Clipping {
-        run_threshold: CLIP_RUN,
-        open_runs: vec![0; channels],
-        ..Clipping::default()
-    };
     let mut args = RawInput {
         pcm: Pcm::S16,
         rate,
-        channels,
+        channels: 2,
         log: Log::Info,
         simd: Simd::On,
     }
@@ -361,7 +341,7 @@ fn decode_pass(base: &Path) -> io::Result<Decoded> {
             "-filter_complex",
             &format!(
                 "[0:a]asplit=2[to_bands][to_peak];{};[to_peak]{},anullsink",
-                bands::filter("to_bands", channels),
+                wavedata::filter("to_bands", waveform),
                 true_peak_chain(rate)
             ),
             "-map",
@@ -372,46 +352,92 @@ fn decode_pass(base: &Path) -> io::Result<Decoded> {
         ]
         .map(str::to_owned),
     );
-    let mut hasher = Sha256::new();
-    let (levels, log) = run_piped(
+    let mut tally = Tally {
+        clipping: Clipping {
+            run_threshold: CLIP_RUN,
+            open_runs: vec![0; channels],
+            ..Clipping::default()
+        },
+        pairs: wavedata::Pairs::default(),
+        hasher: Sha256::new(),
+        floats: Vec::new(),
+        bytes: Vec::new(),
+        wide_bytes: Vec::new(),
+    };
+    let (bands, log) = run_piped(
         FFMPEG,
         &args,
         |stdin| {
-            let mut floats: Vec<f64> = Vec::new();
-            let mut bytes: Vec<u8> = Vec::new();
-            let mut wide_bytes: Vec<u8> = Vec::new();
             while let Some(chunk) = decoder.next()? {
                 let Samples::Int(wide) = chunk.samples else {
                     return Err(io::Error::other("base decodes to float samples"));
                 };
-                floats.clear();
-                bytes.clear();
-                wide_bytes.clear();
-                for (index, sample) in wide.iter().enumerate() {
-                    wide_bytes.extend_from_slice(&sample.to_le_bytes());
-                    let narrow = i16::try_from(sample >> 16).unwrap_or_default();
-                    clipping.sample(index % channels, narrow);
-                    floats.push(f64::from(narrow) / 32_768.0);
-                    bytes.extend_from_slice(&narrow.to_le_bytes());
-                }
-                hasher.update(&wide_bytes);
-                meter.add(&floats).map_err(io::Error::other)?;
-                stdin.write_all(&bytes)?;
+                tally.chunk(wide, channels);
+                meter.add(&tally.floats).map_err(io::Error::other)?;
+                stdin.write_all(&tally.bytes)?;
             }
             Ok(())
         },
-        bands::reduce,
+        wavedata::reduce_bands,
     )?;
+    let Tally {
+        mut clipping,
+        pairs,
+        hasher,
+        ..
+    } = tally;
     clipping.finish(decoder.frames(), rate);
     Ok(Decoded {
         meter,
         clipping,
-        levels,
+        pairs,
+        bands,
         rate,
         true_peak: true_peak_reading(&log)?,
         pcm_sha256: hex(&hasher.finalize()),
         seconds: started.elapsed().as_secs_f64(),
     })
+}
+
+struct Tally {
+    clipping: Clipping,
+    pairs: wavedata::Pairs,
+    hasher: Sha256,
+    floats: Vec<f64>,
+    bytes: Vec<u8>,
+    wide_bytes: Vec<u8>,
+}
+
+impl Tally {
+    fn chunk(&mut self, wide: &[i32], channels: usize) {
+        self.floats.clear();
+        self.bytes.clear();
+        self.wide_bytes.clear();
+        for frame in wide.chunks_exact(channels) {
+            self.frame(frame);
+        }
+        self.hasher.update(&self.wide_bytes);
+    }
+
+    fn frame(&mut self, frame: &[i32]) {
+        let mut narrow = [0_i16; 2];
+        for (channel, sample) in frame.iter().enumerate() {
+            self.wide_bytes.extend_from_slice(&sample.to_le_bytes());
+            let value = i16::try_from(sample >> 16).unwrap_or_default();
+            self.clipping.sample(channel, value);
+            self.floats.push(f64::from(value) / 32_768.0);
+            if let Some(slot) = narrow.get_mut(channel) {
+                *slot = value;
+            }
+        }
+        let [left, mut right] = narrow;
+        if frame.len() == 1 {
+            right = left;
+        }
+        self.pairs.add(left, right);
+        self.bytes.extend_from_slice(&left.to_le_bytes());
+        self.bytes.extend_from_slice(&right.to_le_bytes());
+    }
 }
 
 #[cfg(test)]

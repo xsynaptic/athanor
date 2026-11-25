@@ -5,18 +5,20 @@ use crate::base::Base;
 use crate::derive::{Derived, Job};
 use crate::measure::Measurements;
 use crate::notice::{Refusal, Warning};
-use crate::policy::{AnalyzerPolicy, BasePolicy, DecodeBudget, DerivePolicy, Policy, StreamPolicy};
+use crate::policy::{
+    AnalyzerPolicy, BasePolicy, DecodeBudget, DerivePolicy, FingerprintPolicy, Policy,
+    WaveformPolicy,
+};
 use crate::probe::Report;
 use crate::progress::Event;
-use crate::stream::Stream;
 
 // Bumped on any change a consumer's parser would notice; the snapshot test shows each one
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Serialize, JsonSchema)]
 struct Tool {
     name: &'static str,
-    // Also the recipe's version, since the recipe is compiled in
+    // Provenance only; each output's `recipe` says whether a release moved its bytes
     version: &'static str,
 }
 
@@ -71,7 +73,6 @@ pub(crate) enum Ingest {
         probe: Report,
         base: Base,
         measurements: Measurements,
-        stream: Stream,
     },
     Refused {
         recipe: IngestRecipe,
@@ -83,7 +84,8 @@ pub(crate) enum Ingest {
 #[derive(Serialize, JsonSchema, Clone, Copy)]
 pub(crate) struct IngestRecipe {
     base: BasePolicy,
-    stream: StreamPolicy,
+    waveform: WaveformPolicy,
+    fingerprint: FingerprintPolicy,
     decode_budget: DecodeBudget,
     analyzers: AnalyzerPolicy,
 }
@@ -92,7 +94,8 @@ impl IngestRecipe {
     pub(crate) fn of(policy: &Policy) -> Self {
         Self {
             base: policy.base,
-            stream: policy.stream,
+            waveform: policy.waveform,
+            fingerprint: policy.fingerprint,
             decode_budget: policy.decode_budget,
             analyzers: policy.analyzers,
         }

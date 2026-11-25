@@ -14,16 +14,17 @@ use crate::measure::loudness::{Meter, Reading};
 use crate::measure::{true_peak_chain, true_peak_reading};
 use crate::output::OutputFile;
 use crate::policy::StreamPolicy;
+use crate::recipe;
 use crate::subprocess::{self, run_piped, run_reading};
 
-const CODEC: &str = "opus";
 // The reference decoder browsers ship, not ffmpeg's native default
 const DECODER: &str = "libopus";
-const FILE: &str = "stream.mp4";
+pub(crate) const FILE: &str = "stream.mp4";
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct Stream {
     pub(crate) file: OutputFile,
+    pub(crate) recipe: String,
     pub(crate) codec: &'static str,
     pub(crate) encoder: String,
     pub(crate) filter: String,
@@ -57,11 +58,17 @@ pub(crate) struct Timings {
     pub(crate) measure: f64,
 }
 
-pub(crate) fn make(base: &Path, out: &Path, policy: &StreamPolicy) -> io::Result<Stream> {
+// The tags go to ffmpeg's muxer, so the file is written once and faststart holds; the checks below run on the tagged file
+pub(crate) fn make(
+    base: &Path,
+    out: &Path,
+    policy: &StreamPolicy,
+    metadata: &[(&str, String)],
+) -> io::Result<Stream> {
     let started = Instant::now();
     let output = out.join(FILE);
     let partial = output.with_extension("mp4.partial");
-    let (encoded, channels) = encode(base, &partial, policy)?;
+    let (encoded, channels) = encode(base, &partial, policy, metadata)?;
     fs::rename(&partial, &output)?;
     let encode_seconds = started.elapsed().as_secs_f64();
 
@@ -83,7 +90,8 @@ pub(crate) fn make(base: &Path, out: &Path, policy: &StreamPolicy) -> io::Result
         file.bytes as f64 * 8.0 / (encoded.valid_frames as f64 / f64::from(rate)) / 1000.0;
     Ok(Stream {
         file,
-        codec: CODEC,
+        recipe: recipe::of(policy)?,
+        codec: policy.codec,
         encoder: format!("{}, libopus", subprocess::version(FFMPEG, "-version")),
         filter: encoded.filter,
         bitrate_kbps: policy.bitrate_kbps,
@@ -130,7 +138,12 @@ struct Encoded {
 }
 
 // The resampled frames are counted on a branch beside the encoder, so the edit list is checked against a figure the muxer did not write
-fn encode(base: &Path, output: &Path, policy: &StreamPolicy) -> io::Result<(Encoded, usize)> {
+fn encode(
+    base: &Path,
+    output: &Path,
+    policy: &StreamPolicy,
+    metadata: &[(&str, String)],
+) -> io::Result<(Encoded, usize)> {
     let (mut decoder, spec) = decode::open_known(base)?;
     let (rate, channels) = (spec.rate, spec.channels);
     let filter = format!(
@@ -170,16 +183,16 @@ fn encode(base: &Path, output: &Path, policy: &StreamPolicy) -> io::Result<(Enco
         "-flags:a",
         "+bitexact",
         "-movie_timescale",
-        &policy.sample_rate.to_string(),
+        &policy.movie_timescale.to_string(),
         "-movflags",
         "+faststart",
-        "-f",
-        "mp4",
-        "-y",
-        &output.to_string_lossy(),
         ]
         .map(str::to_owned),
     );
+    for (key, value) in metadata {
+        args.extend(["-metadata".to_owned(), format!("{key}={value}")]);
+    }
+    args.extend(["-f", policy.container, "-y", &output.to_string_lossy()].map(str::to_owned));
     let ((), log) = run_piped(
         FFMPEG,
         &args,

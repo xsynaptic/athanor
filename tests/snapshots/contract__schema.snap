@@ -554,9 +554,6 @@ expression: printed
           "recipe": {
             "$ref": "#/$defs/IngestRecipe"
           },
-          "stream": {
-            "$ref": "#/$defs/Stream"
-          },
           "warnings": {
             "type": "array",
             "items": {
@@ -571,8 +568,7 @@ expression: printed
           "original_redundant",
           "probe",
           "base",
-          "measurements",
-          "stream"
+          "measurements"
         ]
       },
       {
@@ -631,27 +627,6 @@ expression: printed
           "bpm_fold_low"
         ]
       },
-      "Bands": {
-        "type": "object",
-        "properties": {
-          "analyzer": {
-            "type": "string"
-          },
-          "file": {
-            "$ref": "#/$defs/OutputFile"
-          },
-          "frames": {
-            "type": "integer",
-            "format": "uint",
-            "minimum": 0
-          }
-        },
-        "required": [
-          "analyzer",
-          "file",
-          "frames"
-        ]
-      },
       "Base": {
         "type": "object",
         "properties": {
@@ -674,6 +649,9 @@ expression: printed
           "passthrough": {
             "type": "boolean"
           },
+          "recipe": {
+            "type": "string"
+          },
           "resampled": {
             "anyOf": [
               {
@@ -691,6 +669,7 @@ expression: printed
         },
         "required": [
           "file",
+          "recipe",
           "passthrough",
           "seconds"
         ]
@@ -698,6 +677,14 @@ expression: printed
       "BasePolicy": {
         "type": "object",
         "properties": {
+          "bits": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "dither": {
+            "type": "string"
+          },
           "flac_compression_level": {
             "type": "integer",
             "format": "uint32",
@@ -706,6 +693,11 @@ expression: printed
           "headroom_db": {
             "type": "number",
             "format": "double"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
           },
           "sample_rate": {
             "type": "integer",
@@ -723,9 +715,12 @@ expression: printed
           }
         },
         "required": [
+          "revision",
           "sample_rate",
+          "bits",
           "soxr_precision",
           "soxr_cutoff",
+          "dither",
           "flac_compression_level",
           "headroom_db"
         ]
@@ -871,24 +866,6 @@ expression: printed
           "ceiling_cpu_seconds"
         ]
       },
-      "Edit": {
-        "type": "object",
-        "properties": {
-          "media_time": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "segment_duration": {
-            "type": "integer",
-            "format": "uint64",
-            "minimum": 0
-          }
-        },
-        "required": [
-          "segment_duration",
-          "media_time"
-        ]
-      },
       "Fingerprint": {
         "oneOf": [
           {
@@ -906,13 +883,11 @@ expression: printed
                 "type": "number",
                 "format": "double"
               },
-              "file": {
-                "$ref": "#/$defs/OutputFile"
+              "fingerprint": {
+                "type": "string"
               },
-              "items": {
-                "type": "integer",
-                "format": "uint",
-                "minimum": 0
+              "recipe": {
+                "type": "string"
               },
               "state": {
                 "type": "string",
@@ -921,11 +896,11 @@ expression: printed
             },
             "required": [
               "state",
+              "recipe",
               "analyzer",
               "algorithm",
-              "file",
-              "duration_seconds",
-              "items"
+              "fingerprint",
+              "duration_seconds"
             ]
           },
           {
@@ -937,6 +912,9 @@ expression: printed
               "reason": {
                 "$ref": "#/$defs/FingerprintAbsence"
               },
+              "recipe": {
+                "type": "string"
+              },
               "state": {
                 "type": "string",
                 "const": "absent"
@@ -944,6 +922,7 @@ expression: printed
             },
             "required": [
               "state",
+              "recipe",
               "analyzer",
               "reason"
             ]
@@ -954,6 +933,31 @@ expression: printed
         "type": "string",
         "enum": [
           "too_short"
+        ]
+      },
+      "FingerprintPolicy": {
+        "type": "object",
+        "properties": {
+          "algorithm": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "length_seconds": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "revision": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "revision",
+          "algorithm",
+          "length_seconds"
         ]
       },
       "Histogram": {
@@ -1006,13 +1010,17 @@ expression: printed
           "decode_budget": {
             "$ref": "#/$defs/DecodeBudget"
           },
-          "stream": {
-            "$ref": "#/$defs/StreamPolicy"
+          "fingerprint": {
+            "$ref": "#/$defs/FingerprintPolicy"
+          },
+          "waveform": {
+            "$ref": "#/$defs/WaveformPolicy"
           }
         },
         "required": [
           "base",
-          "stream",
+          "waveform",
+          "fingerprint",
           "decode_budget",
           "analyzers"
         ]
@@ -1127,15 +1135,11 @@ expression: printed
             "type": "number",
             "format": "double"
           },
-          "decode_loudness_bands": {
+          "decode_loudness_waveform": {
             "type": "number",
             "format": "double"
           },
           "fingerprint": {
-            "type": "number",
-            "format": "double"
-          },
-          "peaks": {
             "type": "number",
             "format": "double"
           },
@@ -1145,8 +1149,7 @@ expression: printed
           }
         },
         "required": [
-          "decode_loudness_bands",
-          "peaks",
+          "decode_loudness_waveform",
           "fingerprint",
           "bpm_key",
           "total"
@@ -1155,9 +1158,6 @@ expression: printed
       "Measurements": {
         "type": "object",
         "properties": {
-          "bands": {
-            "$ref": "#/$defs/Bands"
-          },
           "bpm": {
             "$ref": "#/$defs/Bpm"
           },
@@ -1176,74 +1176,22 @@ expression: printed
           "pcm_sha256": {
             "type": "string"
           },
-          "peaks": {
-            "$ref": "#/$defs/Peaks"
-          },
           "seconds": {
             "$ref": "#/$defs/MeasureTimings"
+          },
+          "waveform": {
+            "$ref": "#/$defs/Waveform"
           }
         },
         "required": [
           "pcm_sha256",
           "loudness",
           "clipping",
-          "peaks",
-          "bands",
+          "waveform",
           "fingerprint",
           "bpm",
           "key",
           "seconds"
-        ]
-      },
-      "Mp4Facts": {
-        "type": "object",
-        "properties": {
-          "edit_list": {
-            "type": "array",
-            "items": {
-              "$ref": "#/$defs/Edit"
-            }
-          },
-          "faststart": {
-            "type": "boolean"
-          },
-          "media_timescale": {
-            "type": "integer",
-            "format": "uint32",
-            "minimum": 0
-          },
-          "movie_timescale": {
-            "type": "integer",
-            "format": "uint32",
-            "minimum": 0
-          },
-          "packet_frames": {
-            "type": "integer",
-            "format": "uint64",
-            "minimum": 0
-          },
-          "packets": {
-            "type": "integer",
-            "format": "uint64",
-            "minimum": 0
-          },
-          "pre_skip": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "uint16",
-            "maximum": 65535,
-            "minimum": 0
-          }
-        },
-        "required": [
-          "faststart",
-          "movie_timescale",
-          "media_timescale",
-          "edit_list",
-          "packets",
-          "packet_frames"
         ]
       },
       "OutputFile": {
@@ -1265,35 +1213,6 @@ expression: printed
           "name",
           "bytes",
           "sha256"
-        ]
-      },
-      "Peaks": {
-        "type": "object",
-        "properties": {
-          "analyzer": {
-            "type": "string"
-          },
-          "file": {
-            "$ref": "#/$defs/OutputFile"
-          },
-          "overview": {
-            "type": "array",
-            "items": {
-              "type": "number",
-              "format": "double"
-            }
-          },
-          "pairs": {
-            "type": "integer",
-            "format": "uint",
-            "minimum": 0
-          }
-        },
-        "required": [
-          "analyzer",
-          "file",
-          "pairs",
-          "overview"
         ]
       },
       "Reading": {
@@ -1635,174 +1554,6 @@ expression: printed
           }
         ]
       },
-      "Stream": {
-        "type": "object",
-        "properties": {
-          "average_kbps": {
-            "type": "number",
-            "format": "double"
-          },
-          "bitrate_kbps": {
-            "type": "integer",
-            "format": "uint32",
-            "minimum": 0
-          },
-          "channels": {
-            "type": "integer",
-            "format": "uint",
-            "minimum": 0
-          },
-          "codec": {
-            "type": "string"
-          },
-          "container": {
-            "$ref": "#/$defs/Mp4Facts"
-          },
-          "decoded": {
-            "$ref": "#/$defs/StreamDecoded"
-          },
-          "encoder": {
-            "type": "string"
-          },
-          "encoder_delay": {
-            "type": "integer",
-            "format": "uint32",
-            "minimum": 0
-          },
-          "file": {
-            "$ref": "#/$defs/OutputFile"
-          },
-          "filter": {
-            "type": "string"
-          },
-          "input_frames": {
-            "type": "integer",
-            "format": "uint64",
-            "minimum": 0
-          },
-          "sample_rate": {
-            "type": "integer",
-            "format": "uint32",
-            "minimum": 0
-          },
-          "seconds": {
-            "$ref": "#/$defs/StreamTimings"
-          },
-          "valid_frames": {
-            "type": "integer",
-            "format": "uint64",
-            "minimum": 0
-          }
-        },
-        "required": [
-          "file",
-          "codec",
-          "encoder",
-          "filter",
-          "bitrate_kbps",
-          "average_kbps",
-          "sample_rate",
-          "channels",
-          "input_frames",
-          "encoder_delay",
-          "valid_frames",
-          "container",
-          "decoded",
-          "seconds"
-        ]
-      },
-      "StreamDecoded": {
-        "type": "object",
-        "properties": {
-          "decoder": {
-            "type": "string"
-          },
-          "integrated_lufs": {
-            "$ref": "#/$defs/Reading"
-          },
-          "raw_frames": {
-            "type": "integer",
-            "format": "uint64",
-            "minimum": 0
-          },
-          "sample_peak_dbfs": {
-            "$ref": "#/$defs/Reading"
-          },
-          "true_peak_analyzer": {
-            "type": "string"
-          },
-          "true_peak_dbtp": {
-            "$ref": "#/$defs/Reading"
-          }
-        },
-        "required": [
-          "decoder",
-          "raw_frames",
-          "integrated_lufs",
-          "sample_peak_dbfs",
-          "true_peak_dbtp",
-          "true_peak_analyzer"
-        ]
-      },
-      "StreamPolicy": {
-        "type": "object",
-        "properties": {
-          "bitrate_kbps": {
-            "type": "integer",
-            "format": "uint32",
-            "minimum": 0
-          },
-          "compression_level": {
-            "type": "integer",
-            "format": "uint32",
-            "minimum": 0
-          },
-          "frame_ms": {
-            "type": "integer",
-            "format": "uint32",
-            "minimum": 0
-          },
-          "sample_rate": {
-            "type": "integer",
-            "format": "uint32",
-            "minimum": 0
-          },
-          "soxr_cutoff": {
-            "type": "number",
-            "format": "double"
-          },
-          "soxr_precision": {
-            "type": "integer",
-            "format": "uint32",
-            "minimum": 0
-          }
-        },
-        "required": [
-          "sample_rate",
-          "soxr_precision",
-          "soxr_cutoff",
-          "bitrate_kbps",
-          "frame_ms",
-          "compression_level"
-        ]
-      },
-      "StreamTimings": {
-        "type": "object",
-        "properties": {
-          "encode": {
-            "type": "number",
-            "format": "double"
-          },
-          "measure": {
-            "type": "number",
-            "format": "double"
-          }
-        },
-        "required": [
-          "encode",
-          "measure"
-        ]
-      },
       "Tool": {
         "type": "object",
         "properties": {
@@ -1932,6 +1683,133 @@ expression: printed
           "code",
           "detail"
         ]
+      },
+      "Waveform": {
+        "type": "object",
+        "properties": {
+          "analyzer": {
+            "type": "string"
+          },
+          "bands": {
+            "$ref": "#/$defs/WaveformBands"
+          },
+          "file": {
+            "$ref": "#/$defs/OutputFile"
+          },
+          "format_version": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          },
+          "mode": {
+            "$ref": "#/$defs/WaveformMode"
+          },
+          "overview": {
+            "type": "string"
+          },
+          "pair_count": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "recipe": {
+            "type": "string"
+          },
+          "rms_range": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "maxItems": 2,
+            "minItems": 2
+          },
+          "sample_rate": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "file",
+          "recipe",
+          "analyzer",
+          "format_version",
+          "sample_rate",
+          "pair_count",
+          "mode",
+          "rms_range",
+          "bands",
+          "overview"
+        ]
+      },
+      "WaveformBands": {
+        "type": "object",
+        "properties": {
+          "medians": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "maxItems": 3,
+            "minItems": 3
+          }
+        },
+        "required": [
+          "medians"
+        ]
+      },
+      "WaveformMode": {
+        "type": "string",
+        "enum": [
+          "overall"
+        ]
+      },
+      "WaveformPolicy": {
+        "type": "object",
+        "properties": {
+          "band_edges_hz": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "maxItems": 2,
+            "minItems": 2
+          },
+          "crossover_order": {
+            "type": "string"
+          },
+          "format_version": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          },
+          "mode": {
+            "$ref": "#/$defs/WaveformMode"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "revision",
+          "format_version",
+          "mode",
+          "band_edges_hz",
+          "crossover_order"
+        ]
       }
     }
   },
@@ -2055,14 +1933,14 @@ expression: printed
     "title": "DeriveManifest",
     "type": "object",
     "properties": {
-      "downloads": {
-        "type": "array",
-        "items": {
-          "$ref": "#/$defs/Download"
-        }
-      },
       "recipe": {
         "$ref": "#/$defs/DerivePolicy"
+      },
+      "renditions": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/Made"
+        }
       },
       "replaygain": {
         "$ref": "#/$defs/ReplayGain"
@@ -2083,41 +1961,80 @@ expression: printed
       "schema_version",
       "tool",
       "recipe",
-      "downloads",
+      "renditions",
       "replaygain",
       "seconds"
     ],
     "$defs": {
-      "DerivePolicy": {
+      "Absence": {
+        "type": "string",
+        "enum": [
+          "digital_silence",
+          "below_absolute_gate",
+          "shorter_than_gating_block",
+          "shorter_than_short_term_block"
+        ]
+      },
+      "AiffPolicy": {
         "type": "object",
         "properties": {
-          "cover_max_bytes": {
-            "type": "integer",
-            "format": "uint64",
-            "minimum": 0
+          "codec": {
+            "type": "string"
           },
-          "mp3_bitrate_kbps": {
+          "revision": {
             "type": "integer",
             "format": "uint32",
             "minimum": 0
           },
-          "mp3_quality": {
+          "tags": {
             "type": "integer",
             "format": "uint32",
             "minimum": 0
           }
         },
         "required": [
-          "mp3_bitrate_kbps",
-          "mp3_quality",
+          "revision",
+          "codec",
+          "tags"
+        ]
+      },
+      "DerivePolicy": {
+        "type": "object",
+        "properties": {
+          "aiff": {
+            "$ref": "#/$defs/AiffPolicy"
+          },
+          "cover_max_bytes": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "flac": {
+            "$ref": "#/$defs/FlacPolicy"
+          },
+          "mp3": {
+            "$ref": "#/$defs/Mp3Policy"
+          },
+          "stream": {
+            "$ref": "#/$defs/StreamPolicy"
+          }
+        },
+        "required": [
+          "stream",
+          "flac",
+          "aiff",
+          "mp3",
           "cover_max_bytes"
         ]
       },
       "DeriveTimings": {
         "type": "object",
         "properties": {
-          "encode": {
-            "type": "number",
+          "downloads_encode": {
+            "type": [
+              "number",
+              "null"
+            ],
             "format": "double"
           },
           "total": {
@@ -2126,7 +2043,6 @@ expression: printed
           }
         },
         "required": [
-          "encode",
           "total"
         ]
       },
@@ -2136,21 +2052,188 @@ expression: printed
           "file": {
             "$ref": "#/$defs/OutputFile"
           },
-          "format": {
-            "$ref": "#/$defs/DownloadFormat"
+          "recipe": {
+            "type": "string"
           }
         },
         "required": [
-          "format",
-          "file"
+          "file",
+          "recipe"
         ]
       },
-      "DownloadFormat": {
-        "type": "string",
-        "enum": [
-          "flac",
-          "aiff",
-          "mp3"
+      "Edit": {
+        "type": "object",
+        "properties": {
+          "media_time": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "segment_duration": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "segment_duration",
+          "media_time"
+        ]
+      },
+      "FlacPolicy": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "tags": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "revision",
+          "tags"
+        ]
+      },
+      "Made": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "rendition": {
+                "type": "string",
+                "const": "stream"
+              }
+            },
+            "$ref": "#/$defs/Stream",
+            "required": [
+              "rendition"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "rendition": {
+                "type": "string",
+                "const": "flac"
+              }
+            },
+            "$ref": "#/$defs/Download",
+            "required": [
+              "rendition"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "rendition": {
+                "type": "string",
+                "const": "aiff"
+              }
+            },
+            "$ref": "#/$defs/Download",
+            "required": [
+              "rendition"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "rendition": {
+                "type": "string",
+                "const": "mp3"
+              }
+            },
+            "$ref": "#/$defs/Download",
+            "required": [
+              "rendition"
+            ]
+          }
+        ]
+      },
+      "Mp3Policy": {
+        "type": "object",
+        "properties": {
+          "bitrate_kbps": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "quality": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "revision": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "tags": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "revision",
+          "bitrate_kbps",
+          "quality",
+          "tags"
+        ]
+      },
+      "Mp4Facts": {
+        "type": "object",
+        "properties": {
+          "edit_list": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Edit"
+            }
+          },
+          "faststart": {
+            "type": "boolean"
+          },
+          "media_timescale": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "movie_timescale": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "packet_frames": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "packets": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "pre_skip": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        },
+        "required": [
+          "faststart",
+          "movie_timescale",
+          "media_timescale",
+          "edit_list",
+          "packets",
+          "packet_frames"
         ]
       },
       "OutputFile": {
@@ -2172,6 +2255,43 @@ expression: printed
           "name",
           "bytes",
           "sha256"
+        ]
+      },
+      "Reading": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "const": "value"
+              },
+              "value": {
+                "type": "number",
+                "format": "double"
+              }
+            },
+            "required": [
+              "state",
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "$ref": "#/$defs/Absence"
+              },
+              "state": {
+                "type": "string",
+                "const": "absent"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ]
+          }
         ]
       },
       "ReplayGain": {
@@ -2202,6 +2322,204 @@ expression: printed
             ]
           }
         }
+      },
+      "Stream": {
+        "type": "object",
+        "properties": {
+          "average_kbps": {
+            "type": "number",
+            "format": "double"
+          },
+          "bitrate_kbps": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "channels": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "codec": {
+            "type": "string"
+          },
+          "container": {
+            "$ref": "#/$defs/Mp4Facts"
+          },
+          "decoded": {
+            "$ref": "#/$defs/StreamDecoded"
+          },
+          "encoder": {
+            "type": "string"
+          },
+          "encoder_delay": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "file": {
+            "$ref": "#/$defs/OutputFile"
+          },
+          "filter": {
+            "type": "string"
+          },
+          "input_frames": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "recipe": {
+            "type": "string"
+          },
+          "sample_rate": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "seconds": {
+            "$ref": "#/$defs/StreamTimings"
+          },
+          "valid_frames": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "file",
+          "recipe",
+          "codec",
+          "encoder",
+          "filter",
+          "bitrate_kbps",
+          "average_kbps",
+          "sample_rate",
+          "channels",
+          "input_frames",
+          "encoder_delay",
+          "valid_frames",
+          "container",
+          "decoded",
+          "seconds"
+        ]
+      },
+      "StreamDecoded": {
+        "type": "object",
+        "properties": {
+          "decoder": {
+            "type": "string"
+          },
+          "integrated_lufs": {
+            "$ref": "#/$defs/Reading"
+          },
+          "raw_frames": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "sample_peak_dbfs": {
+            "$ref": "#/$defs/Reading"
+          },
+          "true_peak_analyzer": {
+            "type": "string"
+          },
+          "true_peak_dbtp": {
+            "$ref": "#/$defs/Reading"
+          }
+        },
+        "required": [
+          "decoder",
+          "raw_frames",
+          "integrated_lufs",
+          "sample_peak_dbfs",
+          "true_peak_dbtp",
+          "true_peak_analyzer"
+        ]
+      },
+      "StreamPolicy": {
+        "type": "object",
+        "properties": {
+          "bitrate_kbps": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "codec": {
+            "type": "string"
+          },
+          "compression_level": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "container": {
+            "type": "string"
+          },
+          "frame_ms": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "movie_timescale": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "revision": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "sample_rate": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "soxr_cutoff": {
+            "type": "number",
+            "format": "double"
+          },
+          "soxr_precision": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "tags": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "revision",
+          "codec",
+          "sample_rate",
+          "soxr_precision",
+          "soxr_cutoff",
+          "bitrate_kbps",
+          "frame_ms",
+          "compression_level",
+          "container",
+          "movie_timescale",
+          "tags"
+        ]
+      },
+      "StreamTimings": {
+        "type": "object",
+        "properties": {
+          "encode": {
+            "type": "number",
+            "format": "double"
+          },
+          "measure": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "encode",
+          "measure"
+        ]
       },
       "Tool": {
         "type": "object",
@@ -2248,18 +2566,32 @@ expression: printed
           }
         ]
       },
+      "renditions": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/Rendition"
+        },
+        "minItems": 1,
+        "uniqueItems": true
+      },
       "tags": {
         "$ref": "#/$defs/Tags"
       },
       "track_loudness": {
-        "$ref": "#/$defs/Loudness"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Loudness"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "additionalProperties": false,
     "required": [
       "base_sha256",
-      "tags",
-      "track_loudness"
+      "renditions"
     ],
     "$defs": {
       "Absence": {
@@ -2348,6 +2680,15 @@ expression: printed
           }
         ]
       },
+      "Rendition": {
+        "type": "string",
+        "enum": [
+          "stream",
+          "flac",
+          "aiff",
+          "mp3"
+        ]
+      },
       "Tags": {
         "type": "object",
         "properties": {
@@ -2372,6 +2713,14 @@ expression: printed
             ],
             "default": null
           },
+          "bpm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "default": null
+          },
           "catalog_number": {
             "type": [
               "string",
@@ -2385,6 +2734,10 @@ expression: printed
               "null"
             ],
             "default": null
+          },
+          "compilation": {
+            "type": "boolean",
+            "default": false
           },
           "date": {
             "type": [

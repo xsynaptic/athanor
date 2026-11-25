@@ -1,21 +1,29 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
+// Bump an output's revision when its snapshot hash moves or its meaning changes; the test below holds the record
 pub const DEFAULT: Policy = Policy {
     base: BasePolicy {
+        revision: 1,
         sample_rate: 44_100,
+        bits: 16,
         soxr_precision: 28,
         soxr_cutoff: 0.95,
+        dither: "triangular",
         flac_compression_level: 5,
         headroom_db: 0.1,
     },
-    stream: StreamPolicy {
-        sample_rate: 48_000,
-        soxr_precision: 28,
-        soxr_cutoff: 0.95,
-        bitrate_kbps: 160,
-        frame_ms: 20,
-        compression_level: 10,
+    waveform: WaveformPolicy {
+        revision: 1,
+        format_version: 2,
+        mode: WaveformMode::Overall,
+        band_edges_hz: [200, 2000],
+        crossover_order: "4th",
+    },
+    fingerprint: FingerprintPolicy {
+        revision: 1,
+        algorithm: 2,
+        length_seconds: 120,
     },
     decode_budget: DecodeBudget {
         grace_cpu_seconds: 30.0,
@@ -27,16 +35,52 @@ pub const DEFAULT: Policy = Policy {
         bpm_fold_low: 80.0,
     },
     derive: DerivePolicy {
-        mp3_bitrate_kbps: 320,
-        mp3_quality: 3,
+        stream: StreamPolicy {
+            revision: 1,
+            codec: "opus",
+            sample_rate: 48_000,
+            soxr_precision: 28,
+            soxr_cutoff: 0.95,
+            bitrate_kbps: 160,
+            frame_ms: 20,
+            compression_level: 10,
+            container: "mp4",
+            movie_timescale: 48_000,
+            tags: MP4_TAGS,
+        },
+        flac: FlacPolicy {
+            revision: 1,
+            tags: VORBIS_TAGS,
+        },
+        aiff: AiffPolicy {
+            revision: 1,
+            codec: "pcm_s16be",
+            tags: ID3V23_TAGS,
+        },
+        mp3: Mp3Policy {
+            revision: 1,
+            bitrate_kbps: 320,
+            quality: 3,
+            tags: ID3V23_TAGS,
+        },
         cover_max_bytes: 8 << 20,
     },
 };
 
+// Bumped with a change to `vorbis_comments`, `id3v2` or `mp4_metadata` in `src/derive.rs`; the rendition recipes hash them
+const VORBIS_TAGS: u32 = 1;
+const ID3V23_TAGS: u32 = 1;
+const MP4_TAGS: u32 = 1;
+
+pub(crate) trait Recipe: Serialize {
+    const NAME: &'static str;
+}
+
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct Policy {
     pub(crate) base: BasePolicy,
-    pub(crate) stream: StreamPolicy,
+    pub(crate) waveform: WaveformPolicy,
+    pub(crate) fingerprint: FingerprintPolicy,
     pub decode_budget: DecodeBudget,
     pub(crate) analyzers: AnalyzerPolicy,
     pub(crate) derive: DerivePolicy,
@@ -45,9 +89,12 @@ pub struct Policy {
 // ffmpeg's soxr wrapper has no phase option, so soxr's linear phase is implied
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub(crate) struct BasePolicy {
+    pub(crate) revision: u32,
     pub(crate) sample_rate: u32,
+    pub(crate) bits: u32,
     pub(crate) soxr_precision: u32,
     pub(crate) soxr_cutoff: f64,
+    pub(crate) dither: &'static str,
     pub(crate) flac_compression_level: u32,
     pub(crate) headroom_db: f64,
 }
@@ -55,12 +102,48 @@ pub(crate) struct BasePolicy {
 // Written out so an ffmpeg upgrade that moves a default cannot move the stream
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub(crate) struct StreamPolicy {
+    pub(crate) revision: u32,
+    pub(crate) codec: &'static str,
     pub(crate) sample_rate: u32,
     pub(crate) soxr_precision: u32,
     pub(crate) soxr_cutoff: f64,
     pub(crate) bitrate_kbps: u32,
     pub(crate) frame_ms: u32,
     pub(crate) compression_level: u32,
+    pub(crate) container: &'static str,
+    pub(crate) movie_timescale: u32,
+    pub(crate) tags: u32,
+}
+
+// Version 2 fixes the rest of the layout
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+pub(crate) struct WaveformPolicy {
+    pub(crate) revision: u32,
+    pub(crate) format_version: u16,
+    pub(crate) mode: WaveformMode,
+    pub(crate) band_edges_hz: [u16; 2],
+    pub(crate) crossover_order: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WaveformMode {
+    Overall,
+}
+
+impl WaveformMode {
+    pub(crate) fn code(self) -> u8 {
+        match self {
+            Self::Overall => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+pub(crate) struct FingerprintPolicy {
+    pub(crate) revision: u32,
+    pub(crate) algorithm: u32,
+    pub(crate) length_seconds: u32,
 }
 
 // Thread CPU time, so a congested box cannot trip it; wall-clock limits belong to the caller's job timeout
@@ -90,7 +173,111 @@ pub(crate) struct AnalyzerPolicy {
 // A FLAC metadata block holds under 16 MiB, so the cover cap sits well inside it
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub(crate) struct DerivePolicy {
-    pub(crate) mp3_bitrate_kbps: u32,
-    pub(crate) mp3_quality: u32,
+    pub(crate) stream: StreamPolicy,
+    pub(crate) flac: FlacPolicy,
+    pub(crate) aiff: AiffPolicy,
+    pub(crate) mp3: Mp3Policy,
     pub(crate) cover_max_bytes: u64,
+}
+
+// The base retagged, so only the tags are its own
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+pub(crate) struct FlacPolicy {
+    pub(crate) revision: u32,
+    pub(crate) tags: u32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+pub(crate) struct AiffPolicy {
+    pub(crate) revision: u32,
+    pub(crate) codec: &'static str,
+    pub(crate) tags: u32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+pub(crate) struct Mp3Policy {
+    pub(crate) revision: u32,
+    pub(crate) bitrate_kbps: u32,
+    pub(crate) quality: u32,
+    pub(crate) tags: u32,
+}
+
+impl Recipe for BasePolicy {
+    const NAME: &'static str = "base";
+}
+
+impl Recipe for StreamPolicy {
+    const NAME: &'static str = "stream";
+}
+
+impl Recipe for WaveformPolicy {
+    const NAME: &'static str = "waveform";
+}
+
+impl Recipe for FingerprintPolicy {
+    const NAME: &'static str = "fingerprint";
+}
+
+impl Recipe for FlacPolicy {
+    const NAME: &'static str = "flac";
+}
+
+impl Recipe for AiffPolicy {
+    const NAME: &'static str = "aiff";
+}
+
+impl Recipe for Mp3Policy {
+    const NAME: &'static str = "mp3";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recipe;
+
+    // Append a row with each bump and never edit one, so a recipe names one set of settings for good
+    const RECORDED: &[(&str, u64, &str)] = &[
+        ("base", 1, "077fa51e"),
+        ("stream", 1, "e3d2ef40"),
+        ("waveform", 1, "f2510de4"),
+        ("fingerprint", 1, "f789992f"),
+        ("flac", 1, "6faf410e"),
+        ("aiff", 1, "87621b78"),
+        ("mp3", 1, "0f9fd96a"),
+    ];
+
+    fn entry<Settings: Recipe>(settings: &Settings) -> (&'static str, u64, String) {
+        let revision = serde_json::to_value(settings).unwrap()["revision"]
+            .as_u64()
+            .unwrap();
+        (Settings::NAME, revision, recipe::of(settings).unwrap())
+    }
+
+    #[test]
+    fn every_recipe_change_bumps_its_revision() {
+        let derive = DEFAULT.derive;
+        let current = [
+            entry(&DEFAULT.base),
+            entry(&derive.stream),
+            entry(&DEFAULT.waveform),
+            entry(&DEFAULT.fingerprint),
+            entry(&derive.flac),
+            entry(&derive.aiff),
+            entry(&derive.mp3),
+        ];
+        let mut problems = Vec::new();
+        for (name, revision, recipe) in current {
+            let recorded = RECORDED
+                .iter()
+                .find(|(row_name, row_revision, _)| *row_name == name && *row_revision == revision);
+            match recorded {
+                None => problems.push(format!("{name} revision {revision} is new: record it as {recipe}")),
+                Some((_, _, recorded)) if *recorded != recipe => problems.push(format!(
+                    "{name}'s settings moved under revision {revision}: bump the revision and record its recipe {recipe}"
+                )),
+                Some(_) => {}
+            }
+        }
+        assert!(problems.is_empty(), "{problems:#?}");
+    }
 }

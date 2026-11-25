@@ -15,7 +15,7 @@ use crate::manifest::{self, IngestRecipe, Manifest};
 use crate::measure::Measurements;
 use crate::probe::{Report, Verdict};
 use crate::progress::{self, Stage};
-use crate::{album, base, caller, cancel, commit, derive, fault, measure, policy, probe, stream};
+use crate::{album, base, caller, cancel, commit, derive, fault, measure, policy, probe};
 
 const MANIFEST: &str = "manifest.json";
 
@@ -260,19 +260,8 @@ fn ingest(path: &Path, out: &Path) -> io::Result<Finished> {
         progress::stage(Stage::Base, || base::make(path, &probe, out, &policy.base))?;
     warnings.extend(base_warnings);
     let base_path = out.join(base::FILE);
-    let (measured, stream) = std::thread::scope(|scope| {
-        let stream = scope.spawn(|| {
-            progress::stage(Stage::Stream, || {
-                stream::make(&base_path, out, &policy.stream)
-            })
-        });
-        let measured = progress::stage(Stage::Measure, || {
-            measure::measure(&base_path, out, &policy.analyzers)
-        });
-        let stream = stream
-            .join()
-            .unwrap_or_else(|_| Err(io::Error::other("stream thread panicked")));
-        (measured, stream)
+    let measured = progress::stage(Stage::Measure, || {
+        measure::measure(&base_path, out, &policy)
     });
     let (measurements, measure_warnings) = measured?;
     warnings.extend(measure_warnings);
@@ -285,7 +274,6 @@ fn ingest(path: &Path, out: &Path) -> io::Result<Finished> {
             probe,
             base,
             measurements,
-            stream: stream?,
         },
         false,
     )

@@ -216,13 +216,24 @@ fn pcm_sha256(path: &Path) -> String {
         .unwrap()
 }
 
-// A recipe or ffmpeg change moves these first; accept the new snapshot only when the move is intended
-// One table for arm64 and amd64, since the base's ffmpeg runs without SIMD (`src/base.rs`)
+// A recipe or ffmpeg change moves these first; accept the new snapshot only when the move is intended, and a moved hash under an unchanged recipe means a revision is due
+// One table for arm64 and amd64: the base's ffmpeg runs without SIMD (`src/base.rs`), and FLAC and AIFF hold its PCM unchanged; the stream and MP3 differ per host
 #[test]
 #[ignore = "needs the toolbox's pinned tools; cargo xtask test-full runs it"]
 fn bases_and_measure_files_keep_their_committed_bytes() {
     let mut table = String::new();
-    for ingested in ingested() {
+    let derived = in_parallel(ingested().iter().collect(), |ingested: &Ingested| {
+        let directory = ingested.out.with_file_name("downloads");
+        let cover = write(ingested.out.parent().unwrap(), "cover.jpg", COVER);
+        let (manifest, _) = derive(
+            &ingested.out.join("base.flac"),
+            &tagged_job(&ingested.manifest, &cover),
+            &directory,
+        );
+        manifest
+    });
+    let mut recipes = Vec::new();
+    for (ingested, derived) in ingested().iter().zip(&derived) {
         let name = &ingested.name;
         let base = sha256(&ingested.manifest["base"]["file"]);
         assert_eq!(
@@ -230,16 +241,83 @@ fn bases_and_measure_files_keep_their_committed_bytes() {
             sha256(&ingested.again["base"]["file"]),
             "{name}: base differs on a second run"
         );
-        let measurements = &ingested.manifest["measurements"];
+        let waveform = &ingested.manifest["measurements"]["waveform"];
+        let renditions = derived["renditions"].as_array().unwrap();
+        let [flac, aiff] = [0, 1].map(|index| &renditions[index]);
+        let row_recipes = [
+            ("base", &ingested.manifest["base"]["recipe"]),
+            ("waveform", &waveform["recipe"]),
+            ("flac", &flac["recipe"]),
+            ("aiff", &aiff["recipe"]),
+        ]
+        .map(|(output, recipe)| format!("{output} {}", recipe.as_str().unwrap()));
+        if recipes.is_empty() {
+            recipes = row_recipes.to_vec();
+        }
+        assert_eq!(recipes, row_recipes, "{name}: recipes differ between runs");
         writeln!(
             table,
-            "{name}\n  base  {base}\n  peaks {}\n  bands {}",
-            sha256(&measurements["peaks"]["file"]),
-            sha256(&measurements["bands"]["file"])
+            "{name}\n  base     {base}\n  waveform {}\n  flac     {}\n  aiff     {}",
+            sha256(&waveform["file"]),
+            sha256(&flac["file"]),
+            sha256(&aiff["file"])
         )
         .unwrap();
     }
+    let table = format!("recipes: {}\n\n{table}", recipes.join(", "));
     insta::assert_snapshot!("hashes", table);
+}
+
+fn wavedata_reference(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/wavedata")
+        .join(name)
+}
+
+// Against plazmoid-wavedata's own writer, which runs the whole decode through ffmpeg, so the crossover is checked too
+#[test]
+#[ignore = "needs the toolbox's pinned tools; cargo xtask test-full runs it"]
+fn waveforms_match_the_reference_writer_whole() {
+    let stereo = ingested()
+        .iter()
+        .find(|ingested| ingested.name == "flac-s16.flac")
+        .unwrap();
+    let pattern = fixture_gen::beat_patterns()
+        .into_iter()
+        .find(|pattern| pattern.name == "beats-128.000")
+        .unwrap();
+    let directory = scratch("wavedata-beats-128.000");
+    let bytes = fixture_gen::wav_s16(&pattern.signal(EBU_RATE)).unwrap();
+    let upload = write(&directory, "beats-128.000.wav", &bytes);
+    let mono_out = directory.join("out");
+    let mono = ingest(&upload, &mono_out);
+    for (reference, manifest, out) in [
+        ("flac-s16", &stereo.manifest, &stereo.out),
+        ("beats-128.000", &mono, &mono_out),
+    ] {
+        let waveform = &manifest["measurements"]["waveform"];
+        let file = fs::read(out.join(waveform["file"]["name"].as_str().unwrap())).unwrap();
+        let expected = fs::read(wavedata_reference(&format!("{reference}.wavedata"))).unwrap();
+        assert!(
+            file == expected,
+            "{reference}: file differs from the reference writer's"
+        );
+        let facts: Value = serde_json::from_slice(
+            &fs::read(wavedata_reference(&format!("{reference}.json"))).unwrap(),
+        )
+        .unwrap();
+        for (ours, theirs) in [
+            ("format_version", "formatVersion"),
+            ("sample_rate", "sampleRate"),
+            ("pair_count", "pairCount"),
+            ("mode", "mode"),
+            ("rms_range", "rmsRange"),
+            ("bands", "bands"),
+            ("overview", "overview"),
+        ] {
+            assert_eq!(waveform[ours], facts[theirs], "{reference}: {ours}");
+        }
+    }
 }
 
 fn interleaved(samples: &Samples) -> Vec<f64> {
@@ -314,22 +392,106 @@ fn true_peak_meets_tech_3341_cases_15_to_23() {
     }
 }
 
+fn stream_job(ingest: &Value, tags: &Value) -> Value {
+    let job = json!({
+        "base_sha256": ingest["base"]["file"]["sha256"],
+        "renditions": ["stream"],
+        "tags": tags,
+    });
+    assert_valid("derive_job", &job);
+    job
+}
+
+fn only_rendition<'manifest>(derived: &'manifest Value, rendition: &str) -> &'manifest Value {
+    let made = derived["renditions"].as_array().unwrap();
+    assert_eq!(made.len(), 1, "{derived}");
+    assert_eq!(made[0]["rendition"], rendition);
+    &made[0]
+}
+
 #[test]
 #[ignore = "needs the toolbox's pinned tools; cargo xtask test-full runs it"]
 fn the_stream_follows_the_base_length_and_reproduces() {
     let (numerator, denominator) = STREAM_RATIO;
-    for ingested in ingested() {
+    let streamed = in_parallel(ingested().iter().collect(), |ingested: &Ingested| {
+        let base = ingested.out.join("base.flac");
+        let job = stream_job(&ingested.manifest, &json!({}));
+        let directory = ingested.out.with_file_name("streams");
+        fs::create_dir_all(&directory).unwrap();
+        let (first, _) = derive(&base, &job, &directory.join("first"));
+        let (second, _) = derive(&base, &job, &directory.join("second"));
+        (ingested, first, second)
+    });
+    for (ingested, first, second) in streamed {
         let name = &ingested.name;
         let base_frames = frames(&ingested.out.join("base.flac"));
         let nearest = (2 * base_frames * numerator + denominator) / (2 * denominator);
-        let stream = &ingested.manifest["stream"];
+        let stream = only_rendition(&first, "stream");
         assert_eq!(stream["valid_frames"], nearest, "{name}: stream length");
         assert_eq!(
             sha256(&stream["file"]),
-            sha256(&ingested.again["stream"]["file"]),
+            sha256(&only_rendition(&second, "stream")["file"]),
             "{name}: stream differs on a second run"
         );
     }
+}
+
+// The muxer writes the tags, so this checks they change neither the edit list nor what a decoder hands over
+#[test]
+#[ignore = "needs the toolbox's pinned tools; cargo xtask test-full runs it"]
+fn a_tagged_stream_decodes_as_an_untagged_one_and_names_itself() {
+    let directory = scratch("stream-tags");
+    let name = "flac-s16.flac";
+    let upload = write(&directory, name, &fixture_gen::build(name).unwrap().bytes);
+    let ingested = ingest(&upload, &directory.join("ingest"));
+    let base = directory.join("ingest/base.flac");
+    let tags = json!({
+        "title": "Ünïcödé Title",
+        "artist": "Fixture Artist",
+        "album_artist": "Various Artists",
+        "album": "Fixture Album",
+        "track_number": 3,
+        "track_total": 9,
+        "disc_number": 1,
+        "disc_total": 2,
+        "date": "2012",
+        "genre": "Psytrance",
+    });
+    let (untagged, _) = derive(
+        &base,
+        &stream_job(&ingested, &json!({})),
+        &directory.join("untagged"),
+    );
+    let (tagged, out) = derive(
+        &base,
+        &stream_job(&ingested, &tags),
+        &directory.join("tagged"),
+    );
+    let untagged = only_rendition(&untagged, "stream");
+    let tagged = only_rendition(&tagged, "stream");
+    for field in ["valid_frames", "encoder_delay", "input_frames"] {
+        assert_eq!(tagged[field], untagged[field], "{field}");
+    }
+    assert_eq!(
+        tagged["decoded"]["raw_frames"],
+        untagged["decoded"]["raw_frames"]
+    );
+    assert_eq!(tagged["container"]["faststart"], true);
+    assert_ne!(sha256(&tagged["file"]), sha256(&untagged["file"]));
+
+    let file = lofty::read_from_path(out.join("stream.mp4")).unwrap();
+    let tag = file.primary_tag().unwrap();
+    assert_eq!(tag.title().as_deref(), Some("Ünïcödé Title"));
+    assert_eq!(tag.artist().as_deref(), Some("Fixture Artist"));
+    assert_eq!(
+        tag.get_string(ItemKey::AlbumArtist),
+        Some("Various Artists")
+    );
+    assert_eq!(tag.album().as_deref(), Some("Fixture Album"));
+    assert_eq!((tag.track(), tag.track_total()), (Some(3), Some(9)));
+    assert_eq!((tag.disk(), tag.disk_total()), (Some(1), Some(2)));
+    assert_eq!(tag.get_string(ItemKey::RecordingDate), Some("2012"));
+    assert_eq!(tag.genre(), None);
 }
 
 fn fold(bpm: f64, range: &Value) -> f64 {
@@ -377,7 +539,7 @@ fn bpm_reads_the_synthetic_beat_patterns() {
     }
 }
 
-fn job(ingest: &Value, album: Option<&Value>, cover: &Path) -> Value {
+fn job(ingest: &Value, renditions: &[&str], album: Option<&Value>, cover: &Path) -> Value {
     let readings = |loudness: &Value| {
         json!({
             "integrated_lufs": loudness["integrated_lufs"],
@@ -386,6 +548,7 @@ fn job(ingest: &Value, album: Option<&Value>, cover: &Path) -> Value {
     };
     let job = json!({
         "base_sha256": ingest["base"]["file"]["sha256"],
+        "renditions": renditions,
         "tags": {
             "title": "Pipeline",
             "artist": "Fixture Artist",
@@ -402,16 +565,51 @@ fn job(ingest: &Value, album: Option<&Value>, cover: &Path) -> Value {
     job
 }
 
-fn derive(base: &Path, job: &Value, directory: &Path) -> (Value, PathBuf) {
-    let job_path = write(directory, "job.json", &serde_json::to_vec(job).unwrap());
-    let out = directory.join("derived");
+// Every field, so the table pins each tag layout; no loudness, since its last digits may differ per host
+fn tagged_job(ingest: &Value, cover: &Path) -> Value {
+    let job = json!({
+        "base_sha256": ingest["base"]["file"]["sha256"],
+        "renditions": ["aiff", "flac"],
+        "tags": {
+            "title": "Ünïcödé Title",
+            "artist": "Fixture Artist",
+            "album_artist": "Various Artists",
+            "album": "Fixture Album",
+            "track_number": 3,
+            "track_total": 9,
+            "disc_number": 1,
+            "disc_total": 2,
+            "date": "2012-05-01",
+            "genre": "Psytrance",
+            "label": "Ektoplazm",
+            "catalog_number": "EKT001",
+            "bpm": 145.5,
+            "compilation": true,
+            "isrc": "XX0000000001",
+            "url": "https://example.com/release",
+            "comment": "Fixture comment",
+        },
+        "cover": { "path": cover, "width": 1, "height": 1 },
+    });
+    assert_valid("derive_job", &job);
+    job
+}
+
+fn derive(base: &Path, job: &Value, out: &Path) -> (Value, PathBuf) {
+    let job_path = out.with_extension("json");
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    write(
+        out.parent().unwrap(),
+        job_path.file_name().unwrap().to_str().unwrap(),
+        &serde_json::to_vec(job).unwrap(),
+    );
     let output = cargo_bin_cmd!("media-ingest")
         .arg("derive")
         .arg(base)
         .arg("--job")
         .arg(&job_path)
         .arg("--out")
-        .arg(&out)
+        .arg(out)
         .output()
         .unwrap();
     assert_eq!(
@@ -422,7 +620,26 @@ fn derive(base: &Path, job: &Value, directory: &Path) -> (Value, PathBuf) {
     );
     let manifest: Value = serde_json::from_slice(&fs::read(out.join(MANIFEST)).unwrap()).unwrap();
     assert_valid("derive", &manifest);
-    (manifest, out)
+    let mut expected: Vec<String> = manifest["renditions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|made| made["file"]["name"].as_str().unwrap().to_owned())
+        .chain([MANIFEST.to_owned()])
+        .collect();
+    expected.sort();
+    let mut written: Vec<String> = fs::read_dir(out)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    written.sort();
+    assert_eq!(
+        written,
+        expected,
+        "{}: what derive left in --out",
+        out.display()
+    );
+    (manifest, out.to_path_buf())
 }
 
 #[expect(
@@ -455,7 +672,11 @@ fn the_mp3_decodes_to_the_base_length_on_each_side_of_a_frame_boundary() {
         let manifest = ingest(&upload, &directory.join("out"));
         let base = directory.join("out/base.flac");
         let cover = write(&directory, "cover.jpg", COVER);
-        let (_, derived) = derive(&base, &job(&manifest, None, &cover), &directory);
+        let (_, derived) = derive(
+            &base,
+            &job(&manifest, &["mp3"], None, &cover),
+            &directory.join("derived"),
+        );
         (
             length,
             frames(&base),
@@ -485,9 +706,21 @@ fn one_upload_runs_through_ingest_album_and_derive() {
     let base = ingest_out.join("base.flac");
     let (derived, out) = derive(
         &base,
-        &job(&ingested, Some(&album["album"]), &cover),
-        &directory,
+        &job(
+            &ingested,
+            &["mp3", "stream", "aiff", "flac"],
+            Some(&album["album"]),
+            &cover,
+        ),
+        &directory.join("derived"),
     );
+    let made: Vec<&Value> = derived["renditions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|made| &made["rendition"])
+        .collect();
+    assert_eq!(made, ["stream", "flac", "aiff", "mp3"]);
 
     let album_lufs = reading(&album["album"]["integrated_lufs"]).value().unwrap();
     let replaygain = &derived["replaygain"];

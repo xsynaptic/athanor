@@ -23,7 +23,9 @@ pub(crate) fn run() -> bool {
 
 fn build(root: &Path) -> Command {
     let mut command = Command::new("docker");
-    command.args(["build", "-t", IMAGE, "."]).current_dir(root);
+    command
+        .args(["build", "--target", "toolbox", "-t", IMAGE, "."])
+        .current_dir(root);
     command
 }
 

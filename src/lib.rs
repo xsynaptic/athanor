@@ -17,6 +17,7 @@ mod output;
 pub mod policy;
 pub mod probe;
 mod progress;
+mod recipe;
 mod run;
 mod stream;
 mod subprocess;

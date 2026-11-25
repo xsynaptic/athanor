@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # The tool's pins: ffmpeg's build moves base bytes, so etherloom's worker image takes its tools, their pins and native/ from this file
-# docker build -t media-ingest-toolbox .
+# cargo xtask image builds the last stage, the tool itself; cargo xtask test-full builds the toolbox
 
 FROM debian:trixie-slim AS tools
 ARG TARGETARCH
@@ -43,18 +43,6 @@ RUN set -eux; \
   tar -xf fpcalc.tar.gz; \
   cp "chromaprint-fpcalc-${FPCALC_VERSION}-linux-${arch}/fpcalc" /out/bin/
 
-# The -1-13 suffix is the Debian 13 build and must match the final stage's release
-ARG AUDIOWAVEFORM_VERSION=1.10.2
-RUN set -eux; \
-  case "$TARGETARCH" in \
-    amd64) sha=4208706c6ae5ffb5761dddf8294eaf648c7ba9fb4d6fc6ec9f021d1bb109ea6e ;; \
-    arm64) sha=9c7ef10c97ef86422192583ac108d66d1a7ee6f29f049b28a3bb7f88b67ec0d1 ;; \
-    *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
-  esac; \
-  curl $CURL_OPTS -o /out/audiowaveform.deb \
-    "https://github.com/bbc/audiowaveform/releases/download/${AUDIOWAVEFORM_VERSION}/audiowaveform_${AUDIOWAVEFORM_VERSION}-1-13_${TARGETARCH}.deb"; \
-  echo "${sha}  /out/audiowaveform.deb" | sha256sum -c -
-
 # Dated base; a rolling tag would change keydetect's bytes
 FROM debian:trixie-20261005-slim AS keybuild
 ARG LIBKEYFINDER_VERSION=2.2.8
@@ -91,14 +79,9 @@ RUN cd /tmp/qm-dsp \
      dsp/transforms/FFT.cpp dsp/tempotracking/TempoTrackV2.cpp maths/MathUtilities.cpp \
      kiss_fft.o kiss_fftr.o -o /usr/local/bin/qm-beats
 
-# The image production runs, since audiowaveform and keydetect link its Debian libraries
-FROM node:24.22.2-trixie-slim AS toolbox
+# The image production runs, since keydetect links its Debian libraries
+FROM node:24.22.2-trixie-slim AS runtime
 COPY --from=tools /out/bin/ /usr/local/bin/
-RUN --mount=from=tools,source=/out/audiowaveform.deb,target=/tmp/audiowaveform.deb \
-  apt-get update \
-  && apt-get install -y --no-install-recommends /tmp/audiowaveform.deb \
-  && rm -rf /var/lib/apt/lists/*
-
 COPY --from=keybuild /usr/local/bin/keydetect /usr/local/bin/keydetect
 COPY --from=qmbuild /usr/local/bin/qm-beats /usr/local/bin/qm-beats
 COPY --from=keybuild /usr/local/lib/libkeyfinder.so* /usr/local/lib/
@@ -107,6 +90,7 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/* \
   && ldconfig
 
+FROM runtime AS toolbox
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates gcc libc6-dev rustup \
@@ -121,3 +105,18 @@ RUN set -eux; \
   rustup default "$channel"
 
 WORKDIR /work
+
+FROM toolbox AS build
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY .cargo .cargo
+COPY src src
+COPY fixture-gen fixture-gen
+COPY xtask xtask
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+  --mount=type=cache,target=/work/target \
+  cargo build --release --locked --package media-ingest --bin media-ingest \
+  && cp target/release/media-ingest /usr/local/bin/media-ingest
+
+FROM runtime AS image
+COPY --from=build /usr/local/bin/media-ingest /usr/local/bin/media-ingest
+ENTRYPOINT ["media-ingest"]

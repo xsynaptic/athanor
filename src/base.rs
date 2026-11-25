@@ -13,14 +13,15 @@ use crate::notice::{Notice, Warning, WarningCode};
 use crate::output::OutputFile;
 use crate::policy::BasePolicy;
 use crate::probe::{Report, SampleFormat};
+use crate::recipe;
 use crate::subprocess::run_piped;
 
-const BASE_BITS: u32 = 16;
 pub(crate) const FILE: &str = "base.flac";
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct Base {
     pub(crate) file: OutputFile,
+    pub(crate) recipe: String,
     // The upload's samples reach the base unchanged
     pub(crate) passthrough: bool,
     pub(crate) filter: Option<String>,
@@ -119,9 +120,9 @@ pub(crate) fn make(
         ));
     }
 
-    let passthrough = matches!(input, Input::Int) && bits <= BASE_BITS && !resample;
+    let passthrough = matches!(input, Input::Int) && bits <= policy.bits && !resample;
     if !passthrough {
-        filters.push("aresample=osf=s16:dither_method=triangular".to_owned());
+        filters.push(format!("aresample=osf=s16:dither_method={}", policy.dither));
         let from = match input {
             Input::Float => "float".to_owned(),
             Input::Int => format!("{bits}-bit"),
@@ -129,8 +130,8 @@ pub(crate) fn make(
         warnings.push(Notice::new(
             WarningCode::ResolutionReduced,
             format!(
-                "{from} {rate} Hz to {BASE_BITS}-bit {} Hz",
-                policy.sample_rate
+                "{from} {rate} Hz to {}-bit {} Hz",
+                policy.bits, policy.sample_rate
             ),
         ));
     }
@@ -152,6 +153,7 @@ pub(crate) fn make(
     fs::rename(&partial, &output)?;
     let base = Base {
         file: OutputFile::read(out, FILE)?,
+        recipe: recipe::of(policy)?,
         passthrough,
         filter,
         resampled,
