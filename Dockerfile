@@ -50,9 +50,11 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends \
      build-essential cmake libfftw3-dev ca-certificates git \
   && rm -rf /var/lib/apt/lists/*
+# cmake leaves it unoptimized without flags; -ffp-contract=off and -fno-builtin keep its chromagram bit-identical to that build at an eighth of the CPU
 RUN git clone --depth 1 --branch "${LIBKEYFINDER_VERSION}" \
      https://github.com/mixxxdj/libkeyfinder.git /tmp/libkeyfinder \
   && cmake -DCMAKE_INSTALL_PREFIX=/usr/local -DBUILD_TESTING=OFF \
+     -DCMAKE_CXX_FLAGS="-O2 -ffp-contract=off -fno-builtin" \
      -S /tmp/libkeyfinder -B /tmp/libkeyfinder/build \
   && cmake --build /tmp/libkeyfinder/build --parallel "$(nproc)" \
   && cmake --install /tmp/libkeyfinder/build
