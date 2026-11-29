@@ -260,7 +260,6 @@ fn downloads(
         downloads_encode = Some(started.elapsed().as_secs_f64());
     }
 
-    let id3_options = WriteOptions::new().use_id3v23(true);
     if flac {
         fs::copy(base, partial(Rendition::Flac))?;
         tagging
@@ -268,13 +267,18 @@ fn downloads(
             .save_to_path(partial(Rendition::Flac), WriteOptions::new())
             .map_err(|error| fault::from_chain(&error))?;
     }
-    for (selected, rendition) in [(aiff, Rendition::Aiff), (mp3, Rendition::Mp3)] {
-        if selected {
-            tagging
-                .id3
-                .save_to_path(partial(rendition), id3_options)
-                .map_err(|error| fault::from_chain(&error))?;
-        }
+    if aiff {
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(partial(Rendition::Aiff))?;
+        append_id3_chunk(&mut file, &tagging.id3)?;
+    }
+    if mp3 {
+        tagging
+            .id3
+            .save_to_path(partial(Rendition::Mp3), id3_options())
+            .map_err(|error| fault::from_chain(&error))?;
     }
 
     let mut made = Vec::new();
@@ -414,6 +418,10 @@ fn vorbis_comments(
             .map_err(io::Error::other)?;
     }
     Ok(comments)
+}
+
+fn id3_options() -> WriteOptions {
+    WriteOptions::new().use_id3v23(true)
 }
 
 // ID3v2.3 forbids UTF-8, so text is UTF-16 throughout
@@ -579,6 +587,70 @@ fn encode(
     Ok(decoder.frames())
 }
 
+const IFF_CHUNK_HEADER: u64 = 8;
+
+// lofty 0.25.5 reads the whole AIFF into memory to add a chunk, so it is appended here in lofty's layout
+fn append_id3_chunk(file: &mut (impl Read + Write + Seek), tag: &Id3v2Tag) -> io::Result<()> {
+    let length = file.seek(SeekFrom::End(0))?;
+    file.rewind()?;
+    let (form, form_size) = chunk_header(file)?;
+    let mut form_type = [0_u8; 4];
+    file.read_exact(&mut form_type)?;
+    if form != *b"FORM" || form_type != *b"AIFF" || form_size + IFF_CHUNK_HEADER != length {
+        return Err(io::Error::other(
+            "AIFF is not one FORM chunk to the file's end",
+        ));
+    }
+    let mut at = file.stream_position()?;
+    while at + IFF_CHUNK_HEADER <= length {
+        file.seek(SeekFrom::Start(at))?;
+        let (fourcc, size) = chunk_header(file)?;
+        if fourcc.eq_ignore_ascii_case(b"ID3 ") {
+            return Err(io::Error::other("AIFF already has an ID3 chunk"));
+        }
+        at += IFF_CHUNK_HEADER + size + size % 2;
+    }
+    if at != length {
+        return Err(io::Error::other("AIFF chunks do not fill the FORM chunk"));
+    }
+
+    let mut id3 = Vec::new();
+    tag.dump_to(&mut id3, id3_options())
+        .map_err(|error| fault::from_chain(&error))?;
+    if id3.is_empty() {
+        return Ok(());
+    }
+    let Some((tag_size, new_form_size)) = id3_chunk_sizes(length, id3.len()) else {
+        return Err(io::Error::other("AIFF passes 4 GiB with its ID3 chunk"));
+    };
+    file.seek(SeekFrom::Start(length))?;
+    file.write_all(b"ID3 ")?;
+    file.write_all(&tag_size.to_be_bytes())?;
+    file.write_all(&id3)?;
+    // An odd chunk takes a pad byte its size leaves out
+    if !tag_size.is_multiple_of(2) {
+        file.write_all(&[0])?;
+    }
+    file.seek(SeekFrom::Start(4))?;
+    file.write_all(&new_form_size.to_be_bytes())
+}
+
+fn chunk_header(file: &mut impl Read) -> io::Result<([u8; 4], u64)> {
+    let mut fourcc = [0_u8; 4];
+    let mut size = [0_u8; 4];
+    file.read_exact(&mut fourcc)?;
+    file.read_exact(&mut size)?;
+    Ok((fourcc, u64::from(u32::from_be_bytes(size))))
+}
+
+// lofty casts these with `as u32`, which wraps past 4 GiB
+fn id3_chunk_sizes(aiff_length: u64, tag_length: usize) -> Option<(u32, u32)> {
+    let tag_size = u32::try_from(tag_length).ok()?;
+    let form_size =
+        u32::try_from(aiff_length + u64::from(tag_size) + u64::from(tag_size % 2)).ok()?;
+    Some((tag_size, form_size))
+}
+
 const MP3_FRAME_SAMPLES: u64 = 1152;
 // From the Info tag's flags: frame count, byte count, seek table, quality
 const XING_FIELDS: [(u32, usize); 4] = [(1, 4), (2, 4), (4, 100), (8, 4)];
@@ -687,7 +759,7 @@ mod tests {
         let mut bytes = Vec::new();
         id3v2(tags, &replaygain(), cover)
             .unwrap()
-            .dump_to(&mut bytes, WriteOptions::new().use_id3v23(true))
+            .dump_to(&mut bytes, id3_options())
             .unwrap();
         assert_eq!(&bytes[..4], b"ID3\x03");
         let mut frames = Vec::new();
@@ -759,16 +831,128 @@ mod tests {
         assert_eq!(text(&frames, "TCMP").as_deref(), Some("1"));
     }
 
-    #[test]
-    fn the_cover_s_description_is_empty_latin_1() {
-        let cover = CoverImage {
+    fn cover() -> CoverImage {
+        CoverImage {
             picture: Picture::unchecked(vec![0xff, 0xd8, 0xff, 0xd9])
                 .pic_type(PictureType::CoverFront)
                 .mime_type(MimeType::Jpeg)
                 .build(),
             information: PictureInformation::default(),
+        }
+    }
+
+    fn aiff() -> Vec<u8> {
+        fixture_gen::build("aiff-s16.aiff").unwrap().bytes
+    }
+
+    fn appended(aiff: Vec<u8>, tag: &Id3v2Tag) -> io::Result<Vec<u8>> {
+        let mut file = io::Cursor::new(aiff);
+        append_id3_chunk(&mut file, tag)?;
+        Ok(file.into_inner())
+    }
+
+    fn append_error(aiff: Vec<u8>) -> String {
+        let tag = id3v2(&tags("2012", 128.0), &replaygain(), None).unwrap();
+        appended(aiff, &tag).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn the_appended_id3_chunk_matches_lofty_s_byte_for_byte() {
+        let title = Tags {
+            title: Some("Ektoplazm".to_owned()),
+            ..Tags::default()
         };
-        let frames = id3v23_frames(&Tags::default(), Some(&cover));
+        let title_and_artist = Tags {
+            title: Some("Ektoplazm".to_owned()),
+            artist: Some("Ektoplazm".to_owned()),
+            ..Tags::default()
+        };
+        let cover = cover();
+        let mut lengths = Vec::new();
+        for (tags, cover) in [
+            (&Tags::default(), None),
+            (&title, None),
+            (&title_and_artist, None),
+            (&title, Some(&cover)),
+        ] {
+            let tag = id3v2(tags, &ReplayGain::default(), cover).unwrap();
+            let mut id3 = Vec::new();
+            tag.dump_to(&mut id3, id3_options()).unwrap();
+            lengths.push(id3.len());
+
+            let mut lofty = io::Cursor::new(aiff());
+            tag.save_to(&mut lofty, id3_options()).unwrap();
+            assert_eq!(appended(aiff(), &tag).unwrap(), lofty.into_inner());
+        }
+        assert_eq!(lengths[0], 0, "an empty tag");
+        assert!(lengths[1] % 2 == 1 && lengths[2] % 2 == 0, "{lengths:?}");
+    }
+
+    #[test]
+    fn the_walk_steps_over_an_odd_chunk_s_pad_byte() {
+        let mut bytes = aiff();
+        bytes.extend_from_slice(b"ANNO\0\0\0\x01x\0");
+        let form_size = u32::from_be_bytes(bytes[4..8].try_into().unwrap()) + 10;
+        bytes[4..8].copy_from_slice(&form_size.to_be_bytes());
+        let tag = id3v2(&tags("2012", 128.0), &replaygain(), None).unwrap();
+        let mut lofty = io::Cursor::new(bytes.clone());
+        tag.save_to(&mut lofty, id3_options()).unwrap();
+        assert_eq!(appended(bytes, &tag).unwrap(), lofty.into_inner());
+    }
+
+    #[test]
+    fn bytes_past_the_form_chunk_are_an_error() {
+        let mut bytes = aiff();
+        bytes.extend_from_slice(&[0, 0]);
+        assert_eq!(
+            append_error(bytes),
+            "AIFF is not one FORM chunk to the file's end"
+        );
+    }
+
+    #[test]
+    fn a_form_chunk_of_another_type_is_an_error() {
+        let mut bytes = aiff();
+        bytes[8..12].copy_from_slice(b"WAVE");
+        assert_eq!(
+            append_error(bytes),
+            "AIFF is not one FORM chunk to the file's end"
+        );
+    }
+
+    #[test]
+    fn a_form_chunk_its_chunks_do_not_fill_is_an_error() {
+        let mut bytes = aiff();
+        bytes.extend_from_slice(&[0, 0]);
+        let form_size = u32::from_be_bytes(bytes[4..8].try_into().unwrap()) + 2;
+        bytes[4..8].copy_from_slice(&form_size.to_be_bytes());
+        assert_eq!(
+            append_error(bytes),
+            "AIFF chunks do not fill the FORM chunk"
+        );
+    }
+
+    #[test]
+    fn an_aiff_already_carrying_an_id3_chunk_is_an_error() {
+        let tag = id3v2(&tags("2012", 128.0), &replaygain(), None).unwrap();
+        let tagged = appended(aiff(), &tag).unwrap();
+        assert_eq!(append_error(tagged), "AIFF already has an ID3 chunk");
+    }
+
+    #[test]
+    fn a_form_size_past_u32_is_refused_rather_than_wrapped() {
+        let length = u64::from(u32::MAX) - 100;
+        assert_eq!(id3_chunk_sizes(length, 99), Some((99, u32::MAX)));
+        assert_eq!(
+            id3_chunk_sizes(length + 1, 99),
+            None,
+            "the pad byte tips it over"
+        );
+    }
+
+    #[test]
+    fn the_cover_s_description_is_empty_latin_1() {
+        let frames = id3v23_frames(&Tags::default(), Some(&cover()));
         let (_, body) = frames.iter().find(|(id, _)| id == "APIC").unwrap();
         assert_eq!(body[0], 0, "Latin-1");
         assert_eq!(&body[1..12], b"image/jpeg\0");
