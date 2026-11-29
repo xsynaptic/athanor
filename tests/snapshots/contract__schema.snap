@@ -548,11 +548,11 @@ expression: printed
             "type": "string",
             "const": "accepted"
           },
+          "policy": {
+            "$ref": "#/$defs/IngestPolicy"
+          },
           "probe": {
             "$ref": "#/$defs/Report"
-          },
-          "recipe": {
-            "$ref": "#/$defs/IngestRecipe"
           },
           "warnings": {
             "type": "array",
@@ -563,7 +563,7 @@ expression: printed
         },
         "required": [
           "outcome",
-          "recipe",
+          "policy",
           "warnings",
           "original_redundant",
           "probe",
@@ -578,11 +578,11 @@ expression: printed
             "type": "string",
             "const": "refused"
           },
+          "policy": {
+            "$ref": "#/$defs/IngestPolicy"
+          },
           "probe": {
             "$ref": "#/$defs/Report"
-          },
-          "recipe": {
-            "$ref": "#/$defs/IngestRecipe"
           },
           "refusal": {
             "$ref": "#/$defs/RefusalCodeNotice"
@@ -590,7 +590,7 @@ expression: printed
         },
         "required": [
           "outcome",
-          "recipe",
+          "policy",
           "refusal",
           "probe"
         ]
@@ -998,7 +998,7 @@ expression: printed
           "bins"
         ]
       },
-      "IngestRecipe": {
+      "IngestPolicy": {
         "type": "object",
         "properties": {
           "analyzers": {
@@ -1933,7 +1933,7 @@ expression: printed
     "title": "DeriveManifest",
     "type": "object",
     "properties": {
-      "recipe": {
+      "policy": {
         "$ref": "#/$defs/DerivePolicy"
       },
       "renditions": {
@@ -1960,7 +1960,7 @@ expression: printed
     "required": [
       "schema_version",
       "tool",
-      "recipe",
+      "policy",
       "renditions",
       "replaygain",
       "seconds"

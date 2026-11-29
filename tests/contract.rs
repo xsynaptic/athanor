@@ -60,7 +60,7 @@ fn an_accepted_probe_exits_0_with_stage_events_and_its_manifest() {
     assert_eq!(events[1]["event"], "stage_finished");
     assert!(events[1]["seconds"].as_f64().unwrap() >= 0.0);
     let manifest = manifest(&out);
-    assert_eq!(manifest["schema_version"], 2);
+    assert_eq!(manifest["schema_version"], 3);
     assert_eq!(manifest["tool"]["name"], "athanor");
     assert_eq!(manifest["tool"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(manifest["outcome"], "accepted");
@@ -83,7 +83,7 @@ fn a_refused_upload_exits_65_with_its_manifest() {
     let manifest = manifest(&out);
     assert_eq!(manifest["outcome"], "refused");
     assert_eq!(manifest["refusal"]["code"], "unsupported_format");
-    assert_eq!(manifest["recipe"]["base"]["sample_rate"], 44_100);
+    assert_eq!(manifest["policy"]["base"]["sample_rate"], 44_100);
     assert!(manifest.get("base").is_none());
 }
 

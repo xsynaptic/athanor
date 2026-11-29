@@ -11,7 +11,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::base::Base;
-use crate::manifest::{self, IngestRecipe, Manifest};
+use crate::manifest::{self, IngestPolicy, Manifest};
 use crate::measure::Measurements;
 use crate::probe::{Report, Verdict};
 use crate::progress::{self, Stage};
@@ -220,13 +220,7 @@ fn execute(work: &Work) -> io::Result<Finished> {
             let derived = progress::stage(Stage::Derive, || {
                 derive::derive(base, &read_job(job)?, out, &policy)
             })?;
-            Finished::of(
-                manifest::Derive {
-                    recipe: policy,
-                    derived,
-                },
-                false,
-            )
+            Finished::of(manifest::Derive { policy, derived }, false)
         }
     }
 }
@@ -239,7 +233,7 @@ fn read_job(path: &Path) -> io::Result<derive::Job> {
 
 fn ingest(path: &Path, out: &Path) -> io::Result<Finished> {
     let policy = policy::DEFAULT;
-    let recipe = IngestRecipe::of(&policy);
+    let ingest_policy = IngestPolicy::of(&policy);
     let probed = progress::stage(Stage::Probe, || probe::probe(path, &policy))?;
     let probe = probed.report;
     let mut warnings = match probed.verdict {
@@ -247,7 +241,7 @@ fn ingest(path: &Path, out: &Path) -> io::Result<Finished> {
         Verdict::Refused { refusal } => {
             return Finished::of(
                 manifest::Ingest::Refused {
-                    recipe,
+                    policy: ingest_policy,
                     refusal,
                     probe,
                 },
@@ -268,7 +262,7 @@ fn ingest(path: &Path, out: &Path) -> io::Result<Finished> {
     let original_redundant = original_redundant(&probe, &base, &measurements)?;
     Finished::of(
         manifest::Ingest::Accepted {
-            recipe,
+            policy: ingest_policy,
             warnings,
             original_redundant,
             probe,

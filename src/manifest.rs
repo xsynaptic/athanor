@@ -13,7 +13,7 @@ use crate::probe::Report;
 use crate::progress::Event;
 
 // Bumped on any change a consumer's parser would notice; the snapshot test shows each one
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 
 #[derive(Serialize, JsonSchema)]
 struct Tool {
@@ -66,7 +66,7 @@ pub(crate) enum Probe {
 )]
 pub(crate) enum Ingest {
     Accepted {
-        recipe: IngestRecipe,
+        policy: IngestPolicy,
         warnings: Vec<Warning>,
         // The base holds the upload's samples exactly, so the original need not be kept
         original_redundant: bool,
@@ -75,14 +75,14 @@ pub(crate) enum Ingest {
         measurements: Measurements,
     },
     Refused {
-        recipe: IngestRecipe,
+        policy: IngestPolicy,
         refusal: Refusal,
         probe: Report,
     },
 }
 
 #[derive(Serialize, JsonSchema, Clone, Copy)]
-pub(crate) struct IngestRecipe {
+pub(crate) struct IngestPolicy {
     base: BasePolicy,
     waveform: WaveformPolicy,
     fingerprint: FingerprintPolicy,
@@ -90,7 +90,7 @@ pub(crate) struct IngestRecipe {
     analyzers: AnalyzerPolicy,
 }
 
-impl IngestRecipe {
+impl IngestPolicy {
     pub(crate) fn of(policy: &Policy) -> Self {
         Self {
             base: policy.base,
@@ -109,7 +109,7 @@ pub(crate) struct Album {
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct Derive {
-    pub(crate) recipe: DerivePolicy,
+    pub(crate) policy: DerivePolicy,
     #[serde(flatten)]
     pub(crate) derived: Derived,
 }
