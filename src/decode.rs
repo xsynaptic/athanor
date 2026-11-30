@@ -86,6 +86,14 @@ pub enum Stop {
 }
 
 impl Stop {
+    // The tool's own stops, which say nothing about the audio left undecoded
+    pub(crate) fn is_the_tool_s(&self) -> bool {
+        match self {
+            Self::FrameLimit | Self::DecodeBudget | Self::NonFiniteSample => true,
+            Self::EndOfFile { .. } | Self::DecodeError { .. } | Self::Panicked { .. } => false,
+        }
+    }
+
     fn from_decode(error: &DecodeError) -> Self {
         if let DecodeError::IoError(io) = error {
             let detail = format!("io: {:?}: {io}", io.kind());
@@ -158,6 +166,7 @@ pub(crate) struct Decoder {
     failure: ReadFailure,
     track_id: u32,
     codec_id: AudioCodecId,
+    claimed_frames: Option<u64>,
     packet_bytes: u64,
     frames: u64,
     audio_seconds: f64,
@@ -187,12 +196,14 @@ fn open_source<Device: ReadAt + 'static>(
     let mut header = Header::default();
     let failure = source.failure();
     let opened = open_decoder(source, &failure, &mut header)?;
+    let claimed_frames = header.claimed_frames;
     let decoder = opened.map(|(reader, audio, track_id, params)| Decoder {
         reader,
         audio,
         failure,
         track_id,
         codec_id: params.codec,
+        claimed_frames,
         packet_bytes: 0,
         frames: 0,
         audio_seconds: 0.0,
@@ -311,6 +322,10 @@ fn open_decoder<Device: ReadAt + 'static>(
 impl Decoder {
     pub(crate) fn frames(&self) -> u64 {
         self.frames
+    }
+
+    pub(crate) fn claimed_frames(&self) -> Option<u64> {
+        self.claimed_frames
     }
 
     pub(crate) fn cpu_seconds(&self) -> f64 {

@@ -17,6 +17,8 @@ use crate::recipe;
 use crate::subprocess::run_piped;
 
 pub(crate) const FILE: &str = "base.flac";
+// ffmpeg 8.1's choice at 44.1 kHz, written out since 9.0 takes the size of the first frame it is fed
+const FLAC_BLOCK_SIZE: &str = "4608";
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct Base {
@@ -184,6 +186,8 @@ fn encode_args(policy: &BasePolicy, output: &Path) -> Vec<String> {
         "flac",
         "-compression_level",
         &level,
+        "-frame_size",
+        FLAC_BLOCK_SIZE,
         "-fflags",
         "+bitexact",
         "-flags:a",
@@ -198,7 +202,7 @@ fn encode_args(policy: &BasePolicy, output: &Path) -> Vec<String> {
     args
 }
 
-// A second decode costs less than a temp file of resampled f64, which an 8 h upload would run to 20 GB
+// A second decode costs less than a temp file of resampled f64, which a 12 h upload would run to 30 GB
 fn resampled_peak(
     source: &Path,
     frames: u64,

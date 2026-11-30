@@ -18,7 +18,7 @@ const MIN_SAMPLE_RATE: u32 = 44_100;
 const MAX_SAMPLE_RATE: u32 = 192_000;
 const MIN_BITS: u32 = 16;
 const MAX_CHANNELS: usize = 2;
-const MAX_SECONDS: u64 = 8 * 3600;
+const MAX_SECONDS: u64 = 12 * 3600;
 const MAX_BYTES: u64 = 4 << 30;
 
 // What the upload is, as read; `classify` alone turns these facts into a verdict
@@ -162,12 +162,11 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
             return Ok(());
         }
     };
-    // Rate, channels and depth are fixed when the decoder opens, so a file they refuse is never decoded
-    if format_refusal(report).is_some() {
+    // The header alone refuses these, so the file is never decoded
+    if header_refusal(report).is_some() {
         return Ok(());
     }
-    let rate = report.sample_rate.unwrap_or(MAX_SAMPLE_RATE);
-    let frame_limit = u64::from(rate) * MAX_SECONDS;
+    let frame_limit = frame_limit(report.sample_rate.unwrap_or(MAX_SAMPLE_RATE));
     let mut pcm = Pcm::default();
     loop {
         let chunk = match decoder.next() {
@@ -208,8 +207,10 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
         }
         Err(Halt::Failed(error)) => return Err(error),
     };
+    let cut_short = report.stopped_by.as_ref().is_some_and(Stop::is_the_tool_s);
     report.md5 = match finished.md5 {
         Some(true) => Md5::Match,
+        Some(false) if cut_short => Md5::NotApplicable,
         Some(false) => Md5::Mismatch,
         None if is_flac => Md5::Absent,
         None => Md5::NotApplicable,
@@ -316,6 +317,23 @@ fn tolerated_tail(report: &Report) -> Option<u64> {
     tolerated.then_some(missing)
 }
 
+fn frame_limit(rate: u32) -> u64 {
+    u64::from(rate) * MAX_SECONDS
+}
+
+// Rate, channels and depth are fixed when the decoder opens; a length claim can only refuse, and the decoded count still stops a file that claims too little
+fn header_refusal(report: &Report) -> Option<Refusal> {
+    if let Some(refused) = format_refusal(report) {
+        return Some(refused);
+    }
+    let limit = frame_limit(report.sample_rate?);
+    let claimed = report.claimed_frames.filter(|claimed| *claimed > limit)?;
+    Some(Notice::new(
+        RefusalCode::TooLong,
+        format!("claims {claimed} frames, over {MAX_SECONDS} s"),
+    ))
+}
+
 fn format_refusal(report: &Report) -> Option<Refusal> {
     if let Some(channels) = report.channels
         && channels > MAX_CHANNELS
@@ -403,7 +421,7 @@ fn refusal(report: &Report) -> Option<Refusal> {
     if let Some(unopened) = &report.unopened {
         return Some(unopened_refusal(unopened, report));
     }
-    if let Some(refused) = format_refusal(report) {
+    if let Some(refused) = header_refusal(report) {
         return Some(refused);
     }
     let tolerated_tail = tolerated_tail(report).is_some();
@@ -412,7 +430,7 @@ fn refusal(report: &Report) -> Option<Refusal> {
     {
         return Some(stop_refusal(stop, report));
     }
-    // After the stops, since an MD5 over a decode cut short always mismatches
+    // After the stops, since an MD5 over a file that ended early always mismatches
     if report.md5 == Md5::Mismatch {
         return Some(Notice::new(RefusalCode::Corrupt, "FLAC MD5 mismatch"));
     }
@@ -630,6 +648,34 @@ mod tests {
                     ..accepted()
                 },
                 Ok(&[]),
+            ),
+            (
+                "a claim over the length cap before any decode",
+                Report {
+                    claimed_frames: Some(frame_limit(RATE) + 1),
+                    decoded_frames: 0,
+                    md5: Md5::NotApplicable,
+                    ..accepted()
+                },
+                Err(TooLong),
+            ),
+            (
+                "exactly the length cap",
+                Report {
+                    claimed_frames: Some(frame_limit(RATE)),
+                    decoded_frames: frame_limit(RATE),
+                    ..accepted()
+                },
+                Ok(&[]),
+            ),
+            (
+                "depth too low before a claim over the length cap",
+                Report {
+                    bits_per_sample: Some(8),
+                    claimed_frames: Some(frame_limit(RATE) + 1),
+                    ..accepted()
+                },
+                Err(BitDepthTooLow),
             ),
             (
                 "frame limit",

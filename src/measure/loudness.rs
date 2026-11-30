@@ -194,7 +194,7 @@ impl Histogram {
     }
 }
 
-// Histogram mode bounds memory on an 8 h set; ebur128 keeps its histograms private, so blocks are read back at each boundary
+// Histogram mode bounds memory on a 12 h set; ebur128 keeps its histograms private, so blocks are read back at each boundary
 // Short-term blocks for LRA step every 100 ms, as ffmpeg's meter does, where ebur128's step every 1 s
 pub struct Meter {
     inner: EbuR128,

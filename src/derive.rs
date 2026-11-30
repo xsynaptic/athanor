@@ -187,6 +187,9 @@ pub(crate) fn derive(
         id3: id3v2(&job.tags, &replaygain, cover.as_ref())?,
         vorbis: vorbis_comments(&job.tags, &replaygain, cover.as_ref())?,
     };
+    if wanted.contains(&Rendition::Aiff) {
+        check_aiff_fits(base, &tagging.id3)?;
+    }
     fs::create_dir_all(out)?;
 
     let (stream, downloads) = thread::scope(|scope| {
@@ -619,6 +622,33 @@ fn encode(
 }
 
 const IFF_CHUNK_HEADER: u64 = 8;
+// What ffmpeg writes ahead of the samples: FORM, COMM and SSND's own header
+const AIFF_HEADER_BYTES: u64 = 54;
+const AIFF_SAMPLE_BYTES: u64 = 2;
+
+fn check_aiff_fits(base: &Path, tag: &Id3v2Tag) -> io::Result<()> {
+    let (decoder, spec) = decode::open_known(base)?;
+    let Some(frames) = decoder.claimed_frames() else {
+        return Err(io::Error::other("base states no frame count"));
+    };
+    let mut id3 = Vec::new();
+    tag.dump_to(&mut id3, id3_options())
+        .map_err(|error| fault::from_chain(&error))?;
+    if id3_chunk_sizes(aiff_length(frames, spec.channels), id3.len()).is_none() {
+        return Err(fault::caller(format!(
+            "aiff: {frames} frames with their tags pass AIFF's 4 GiB"
+        )));
+    }
+    Ok(())
+}
+
+fn aiff_length(frames: u64, channels: usize) -> u64 {
+    let channels = u64::try_from(channels).unwrap_or(u64::MAX);
+    frames
+        .saturating_mul(channels)
+        .saturating_mul(AIFF_SAMPLE_BYTES)
+        .saturating_add(AIFF_HEADER_BYTES)
+}
 
 // lofty 0.25.5 reads the whole AIFF into memory to add a chunk, so it is appended here in lofty's layout
 fn append_id3_chunk(file: &mut (impl Read + Write + Seek), tag: &Id3v2Tag) -> io::Result<()> {
@@ -979,6 +1009,17 @@ mod tests {
             None,
             "the pad byte tips it over"
         );
+    }
+
+    #[test]
+    fn the_longest_aiff_is_the_one_whose_length_fits_32_bits() {
+        let longest = (u64::from(u32::MAX) - AIFF_HEADER_BYTES) / 4;
+        assert_eq!(longest, 1_073_741_810);
+        assert!(id3_chunk_sizes(aiff_length(longest, 2), 0).is_some());
+        assert!(id3_chunk_sizes(aiff_length(longest + 1, 2), 0).is_none());
+        assert!(id3_chunk_sizes(aiff_length(longest, 2), 1).is_none());
+        assert!(id3_chunk_sizes(aiff_length(2 * longest, 1), 0).is_some());
+        assert!(id3_chunk_sizes(aiff_length(u64::MAX, 2), 0).is_none());
     }
 
     #[test]

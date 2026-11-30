@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use athanor::notice::{RefusalCode, WarningCode};
 use athanor::policy;
-use athanor::probe::{Probed, Verdict};
+use athanor::probe::{Md5, Probed, Verdict};
 use fixture_gen::{Kind, Samples, Signal};
 
 #[expect(
@@ -100,6 +100,21 @@ fn a_spent_decode_budget_refuses_as_decode_too_slow() {
     let bytes = fixture_gen::build("flac-s16.flac").unwrap().bytes;
     let probed = probe_bytes("probe-budget", "flac-s16.flac", &bytes, &spent);
     assert_eq!(refusal_code(&probed), Some(RefusalCode::DecodeTooSlow));
+    assert_eq!(probed.report.md5, Md5::NotApplicable);
+}
+
+// STREAMINFO's sample count is 36 bits, ending at byte 26 of a FLAC that opens with it
+#[test]
+fn a_length_the_header_rules_out_is_refused_without_a_decode() {
+    let claimed = 13 * 3600 * 44_100_u64;
+    let mut bytes = fixture_gen::build("flac-s16.flac").unwrap().bytes;
+    bytes[21] = (bytes[21] & 0xf0) | u8::try_from(claimed >> 32).unwrap();
+    bytes[22..26].copy_from_slice(&claimed.to_be_bytes()[4..]);
+    let probed = probe_bytes("probe-bytes", "claims-13-h.flac", &bytes, &policy::DEFAULT);
+    assert_eq!(probed.report.claimed_frames, Some(claimed));
+    assert_eq!(refusal_code(&probed), Some(RefusalCode::TooLong));
+    assert_eq!(probed.report.decoded_frames, 0);
+    assert_eq!(probed.report.pcm_sha256, None);
 }
 
 #[test]

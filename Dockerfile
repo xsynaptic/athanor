@@ -2,7 +2,10 @@
 
 # ffmpeg's build moves base bytes, so a caller's image takes its tools, their pins and native/ from here
 
-FROM debian:trixie-slim AS tools
+# Dated, since a rolling tag would change keydetect's bytes
+ARG DEBIAN=debian:trixie-20261123-slim
+
+FROM ${DEBIAN} AS tools
 ARG TARGETARCH
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
@@ -14,20 +17,21 @@ ENV CURL_OPTS="-fsSL --http1.1 --retry 5 --retry-delay 3 --retry-all-errors"
 
 # Month-end tag; BtbN prunes the daily ones
 ARG FFMPEG_TAG=autobuild-2026-09-30-13-08
-ARG FFMPEG_BUILD=ffmpeg-n8.1.3-9-g29e619e767
+ARG FFMPEG_BUILD=ffmpeg-n9.0.2-17-g2a571b6068
+ARG FFMPEG_BRANCH=9.0
 RUN set -eux; \
   case "$TARGETARCH" in \
-    amd64) slug=linux64;    sha=dfa863a00ca81f1bdf58a372b18cff4820f0017e55de32778de8ecd8ed92a02e ;; \
-    arm64) slug=linuxarm64; sha=8463881ca7a25015ca6e00f5c91dd2f1637eb73d33c8230413cb74db760a86b3 ;; \
+    amd64) slug=linux64;    sha=2d41cbea0ca1a15029b638330740f78d6f5aeb062355bf425433fc938705350a ;; \
+    arm64) slug=linuxarm64; sha=b8cc09200780d37801179c803f597c22440b0b06c556addd2e6a07b27475ce37 ;; \
     *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
   esac; \
-  file="${FFMPEG_BUILD}-${slug}-lgpl-8.1.tar.xz"; \
+  build="${FFMPEG_BUILD}-${slug}-lgpl-${FFMPEG_BRANCH}"; \
   curl $CURL_OPTS -o ffmpeg.tar.xz \
-    "https://github.com/BtbN/FFmpeg-Builds/releases/download/${FFMPEG_TAG}/${file}"; \
+    "https://github.com/BtbN/FFmpeg-Builds/releases/download/${FFMPEG_TAG}/${build}.tar.xz"; \
   echo "${sha}  ffmpeg.tar.xz" | sha256sum -c -; \
   tar -xf ffmpeg.tar.xz; \
   mkdir -p /out/bin; \
-  cp "${FFMPEG_BUILD}-${slug}-lgpl-8.1/bin/ffmpeg" "${FFMPEG_BUILD}-${slug}-lgpl-8.1/bin/ffprobe" /out/bin/
+  cp "${build}/bin/ffmpeg" /out/bin/
 
 ARG FPCALC_VERSION=1.6.2
 RUN set -eux; \
@@ -42,8 +46,7 @@ RUN set -eux; \
   tar -xf fpcalc.tar.gz; \
   cp "chromaprint-fpcalc-${FPCALC_VERSION}-linux-${arch}/fpcalc" /out/bin/
 
-# Dated base; a rolling tag would change keydetect's bytes
-FROM debian:trixie-20261005-slim AS keybuild
+FROM ${DEBIAN} AS keybuild
 ARG LIBKEYFINDER_VERSION=2.2.8
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
@@ -63,7 +66,7 @@ RUN g++ -std=c++11 -O2 \
      /build/keydetect.cpp -o /usr/local/bin/keydetect -lkeyfinder -lfftw3
 
 # BPM: Queen Mary's tempo tracker (GPLv2, a separate executable), at the commit qm-vamp-plugins 1.8.0 pins
-FROM debian:trixie-20261005-slim AS qmbuild
+FROM ${DEBIAN} AS qmbuild
 ARG QM_DSP_COMMIT=4d2a4a4e0c2dd0ddf07bf9d2a224ded912712714
 RUN apt-get update \
   && apt-get install -y --no-install-recommends build-essential ca-certificates git \
@@ -80,8 +83,7 @@ RUN cd /tmp/qm-dsp \
      dsp/transforms/FFT.cpp dsp/tempotracking/TempoTrackV2.cpp maths/MathUtilities.cpp \
      kiss_fft.o kiss_fftr.o -o /usr/local/bin/qm-beats
 
-# Same Debian release as the build stages, whose libraries keydetect links
-FROM node:24.22.2-trixie-slim AS runtime
+FROM ${DEBIAN} AS runtime
 COPY --from=tools /out/bin/ /usr/local/bin/
 COPY --from=keybuild /usr/local/bin/keydetect /usr/local/bin/keydetect
 COPY --from=qmbuild /usr/local/bin/qm-beats /usr/local/bin/qm-beats

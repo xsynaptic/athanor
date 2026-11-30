@@ -165,7 +165,7 @@ fn key_reading(finished: &subprocess::Finished, analyzer: String) -> io::Result<
     })
 }
 
-// Gives up while writing once past the cap, so an 8 h base never lands on disk whole
+// Gives up while writing once past the cap, so a 12 h base never lands on disk whole
 fn write_mono_wav(base: &Path, path: &Path, max_seconds: f64) -> io::Result<Option<()>> {
     let (mut decoder, spec) = decode::open_known(base)?;
     let (rate, channels) = (spec.rate, spec.channels);

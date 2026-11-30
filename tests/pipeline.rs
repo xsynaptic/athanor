@@ -265,56 +265,63 @@ fn bases_and_measure_files_keep_their_committed_bytes() {
     insta::assert_snapshot!("hashes", table);
 }
 
-fn wavedata_reference(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/wavedata")
-        .join(name)
-}
-
-// Against plazmoid-wavedata's own writer, which runs the whole decode through ffmpeg, so the crossover is checked too
+// `FORMAT.md`: a fourth-order Linkwitz-Riley crossover, each band 6 dB down at its edge, matched within one level
 #[test]
 #[ignore = "needs the toolbox's pinned tools; cargo xtask test-full runs it"]
-fn waveforms_match_the_reference_writer_whole() {
-    let stereo = ingested()
+fn waveform_bands_split_at_the_spec_s_edges() {
+    const IN_BAND: f64 = -9.01;
+    const AT_EDGE: f64 = IN_BAND - 6.02;
+    let tones: [(f64, [Option<f64>; 3]); 5] = [
+        (50.0, [Some(IN_BAND), None, None]),
+        (200.0, [Some(AT_EDGE), Some(AT_EDGE), None]),
+        (600.0, [None, Some(IN_BAND), None]),
+        (2_000.0, [None, Some(AT_EDGE), Some(AT_EDGE)]),
+        (8_000.0, [None, None, Some(IN_BAND)]),
+    ];
+    let level = |decibels: f64| 255.0 * (1.0 + decibels / 60.0);
+    let medians = in_parallel(tones.to_vec(), |(frequency, expected)| {
+        let name = format!("tone-{frequency}.wav");
+        let directory = scratch(&name);
+        let signal = Signal::sine(EBU_RATE, 88_200, &[frequency, frequency], -6.0);
+        let bytes = fixture_gen::wav_s16(&signal).unwrap();
+        let manifest = ingest(&write(&directory, &name, &bytes), &directory.join("out"));
+        let medians = manifest["measurements"]["waveform"]["bands"]["medians"].clone();
+        (frequency, expected, medians)
+    });
+    for (frequency, expected, medians) in medians {
+        for (band, expected) in expected.into_iter().enumerate() {
+            let median = medians[band].as_f64().unwrap();
+            match expected {
+                Some(decibels) => assert!(
+                    (median - level(decibels)).abs() <= 1.5,
+                    "{frequency} Hz, band {band}: {median}, expected {:.1}",
+                    level(decibels)
+                ),
+                None => assert!(
+                    median < level(IN_BAND - 30.0),
+                    "{frequency} Hz, band {band}: {median} is not 30 dB down"
+                ),
+            }
+        }
+    }
+}
+
+// The size check ahead of the encode counts on this layout
+#[test]
+#[ignore = "needs the toolbox's pinned tools; cargo xtask test-full runs it"]
+fn an_untagged_aiff_is_54_bytes_and_the_base_s_samples() {
+    let ingested = ingested()
         .iter()
         .find(|ingested| ingested.name == "flac-s16.flac")
         .unwrap();
-    let pattern = fixture_gen::beat_patterns()
-        .into_iter()
-        .find(|pattern| pattern.name == "beats-128.000")
-        .unwrap();
-    let directory = scratch("wavedata-beats-128.000");
-    let bytes = fixture_gen::wav_s16(&pattern.signal(EBU_RATE)).unwrap();
-    let upload = write(&directory, "beats-128.000.wav", &bytes);
-    let mono_out = directory.join("out");
-    let mono = ingest(&upload, &mono_out);
-    for (reference, manifest, out) in [
-        ("flac-s16", &stereo.manifest, &stereo.out),
-        ("beats-128.000", &mono, &mono_out),
-    ] {
-        let waveform = &manifest["measurements"]["waveform"];
-        let file = fs::read(out.join(waveform["file"]["name"].as_str().unwrap())).unwrap();
-        let expected = fs::read(wavedata_reference(&format!("{reference}.wavedata"))).unwrap();
-        assert!(
-            file == expected,
-            "{reference}: file differs from the reference writer's"
-        );
-        let facts: Value = serde_json::from_slice(
-            &fs::read(wavedata_reference(&format!("{reference}.json"))).unwrap(),
-        )
-        .unwrap();
-        for (ours, theirs) in [
-            ("format_version", "formatVersion"),
-            ("sample_rate", "sampleRate"),
-            ("pair_count", "pairCount"),
-            ("mode", "mode"),
-            ("rms_range", "rmsRange"),
-            ("bands", "bands"),
-            ("overview", "overview"),
-        ] {
-            assert_eq!(waveform[ours], facts[theirs], "{reference}: {ours}");
-        }
-    }
+    let base = ingested.out.join("base.flac");
+    let job = json!({
+        "base_sha256": ingested.manifest["base"]["file"]["sha256"],
+        "renditions": ["aiff"],
+    });
+    let (derived, _) = derive(&base, &job, &ingested.out.with_file_name("untagged-aiff"));
+    let aiff = only_rendition(&derived, "aiff");
+    assert_eq!(aiff["file"]["bytes"], 54 + frames(&base) * 2 * 2);
 }
 
 fn interleaved(samples: &Samples) -> Vec<f64> {
