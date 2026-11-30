@@ -14,7 +14,7 @@ It is a synchronous Rust command-line tool with no network access and no databas
 | `derive` | a base and a JSON job | the tagged stream and downloads the job asks for, the downloads with cover art and ReplayGain |
 | `schema` | none | JSON Schema for the manifests, the job and the progress events |
 
-Source files can be WAV, AIFF, FLAC, Ogg FLAC, ALAC or CAF, in mono or stereo, at 16 bits or more and 44.1 to 192 kHz, up to 8 hours and 4 GiB. Measurements cover loudness (EBU R 128), true peak, clipping, tempo, key and an AcoustID fingerprint.
+Source files can be WAV, AIFF, FLAC, Ogg FLAC, ALAC or CAF, in mono or stereo, at 16 bits or more and 44.1 to 192 kHz, up to 12 hours and 4 GiB. Measurements cover loudness (EBU R 128), true peak, clipping, tempo, key and an AcoustID fingerprint.
 
 ## Design
 
@@ -29,7 +29,7 @@ The Docker image includes ffmpeg and the analyzers at pinned versions, and is ta
 
 ```sh
 cargo xtask image
-docker run --rm --init --network none -v "$PWD:/work" -w /work athanor:0.3.1 ingest track.wav --out out
+docker run --rm --init --network none -v "$PWD:/work" -w /work athanor:0.3.3 ingest track.wav --out out
 ```
 
 This writes `base.flac`, `waveform.wavedata` and `manifest.json` to `out/`.
