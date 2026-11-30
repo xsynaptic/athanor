@@ -162,7 +162,6 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
             return Ok(());
         }
     };
-    // The header alone refuses these, so the file is never decoded
     if header_refusal(report).is_some() {
         return Ok(());
     }
