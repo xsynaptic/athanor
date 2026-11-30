@@ -1,9 +1,11 @@
 # Wavedata references
 
-- `golden.json` and `overall.wavedata` are `fixtures/v2/` from `@xsynaptic/plazmoid-wavedata` 0.3.0 (MIT, © 2026 Alexander Synaptic), unchanged. `src/measure/wavedata.rs` checks its reduction against them.
-- `flac-s16.wavedata` and `beats-128.000.wavedata`, each with its descriptor facts as `.json`, are what that package's `writeSourceWavedata` (0.3.0, `hasBands: true`, `mode: 'overall'`) wrote in the toolbox from the fixtures of those names, the mono beat pattern given as an exact `L = R` stereo copy. `tests/pipeline.rs` compares the tool's files with them whole, which the golden set cannot, since it starts after the crossover.
+Expected waveform files from [`@xsynaptic/plazmoid-wavedata`](https://github.com/xsynaptic/plazmoid/tree/main/packages/plazmoid-wavedata), the reference writer for the format.
 
-To regenerate them, run `cargo xtask fixtures`, then in the toolbox, from the repo root:
+- `golden.json` and `overall.wavedata` are copied unchanged from the package's `fixtures/v2/`. `src/measure/wavedata.rs` checks its reduction against them.
+- `flac-s16` and `beats-128.000` were written by the package from the fixtures of those names, the mono beat pattern first copied to both channels. `tests/pipeline.rs` compares whole files with them, which covers the crossover that the golden set leaves out.
+
+To regenerate the second pair, build plazmoid in a checkout beside this repo. Run `cargo xtask test-full` to build the toolbox image and `cargo xtask fixtures` to write the fixtures, then from the repo root:
 
 ```sh
 docker run --rm -v "$PWD/../plazmoid/packages/plazmoid-wavedata:/pkg:ro" \
