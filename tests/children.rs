@@ -66,7 +66,7 @@ fn assert_nothing_committed(out: &Path) {
 
 #[test]
 fn a_child_that_fails_exits_70() {
-    for mode in ["exit", "stop-reading"] {
+    for mode in ["exit", "stop-reading", "abort"] {
         let mut run = ingest(mode, mode);
         let output = run.command.output().unwrap();
         assert_eq!(
@@ -81,7 +81,7 @@ fn a_child_that_fails_exits_70() {
 
 #[test]
 fn a_child_the_kernel_killed_or_a_full_disk_exits_75() {
-    for mode in ["killed", "enospc"] {
+    for mode in ["killed", "enospc", "cut-character-enospc"] {
         let mut run = ingest(mode, mode);
         let output = run.command.output().unwrap();
         assert_eq!(

@@ -20,7 +20,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::caller;
-use crate::decode;
+use crate::decode::{self, Source};
 use crate::fault;
 use crate::ffmpeg::{FFMPEG, Log, Pcm, RawInput, Simd};
 use crate::measure::loudness::Reading;
@@ -159,9 +159,9 @@ pub(crate) fn derive(
 ) -> io::Result<Derived> {
     let started = Instant::now();
     let wanted = selection(&job.renditions)?;
-    let (_, base_sha256) = output::hash(&mut caller::open(base)?)?;
+    let (_, base_sha256) = output::hash(&mut Source::of(caller::open_regular(base)?)?)?;
     if base_sha256 != job.base_sha256 {
-        return Err(caller::error(format!(
+        return Err(fault::caller(format!(
             "{}: sha256 {base_sha256}, the job expects {}",
             base.display(),
             job.base_sha256
@@ -175,7 +175,11 @@ pub(crate) fn derive(
     if let Some(bpm) = job.tags.bpm
         && !(bpm.is_finite() && bpm > 0.0)
     {
-        return Err(caller::error(format!("bpm {bpm}")));
+        return Err(fault::caller(format!("bpm {bpm}")));
+    }
+    let stream_metadata = mp4_metadata(&job.tags);
+    if wanted.contains(&Rendition::Stream) {
+        no_nul(&stream_metadata)?;
     }
     let replaygain = replaygain(job);
     // Built before the encode, so a date the caller got wrong fails before any work
@@ -188,7 +192,7 @@ pub(crate) fn derive(
     let (stream, downloads) = thread::scope(|scope| {
         let stream = wanted
             .contains(&Rendition::Stream)
-            .then(|| scope.spawn(|| make_stream(base, out, policy, &job.tags)));
+            .then(|| scope.spawn(|| make_stream(base, out, policy, &stream_metadata)));
         let downloads = downloads(base, out, &wanted, &tagging, policy);
         let stream = stream
             .map(|handle| {
@@ -212,19 +216,34 @@ pub(crate) fn derive(
     })
 }
 
-fn make_stream(base: &Path, out: &Path, policy: &DerivePolicy, tags: &Tags) -> io::Result<Stream> {
+fn make_stream(
+    base: &Path,
+    out: &Path,
+    policy: &DerivePolicy,
+    metadata: &[(&str, String)],
+) -> io::Result<Stream> {
     progress::stage(Stage::Stream, || {
-        stream::make(base, out, &policy.stream, &mp4_metadata(tags))
+        stream::make(base, out, &policy.stream, metadata)
     })
+}
+
+// A NUL fails ffmpeg's spawn, by which time the downloads have started
+fn no_nul(metadata: &[(&str, String)]) -> io::Result<()> {
+    for (key, value) in metadata {
+        if value.contains('\0') {
+            return Err(fault::caller(format!("{key} holds a NUL")));
+        }
+    }
+    Ok(())
 }
 
 fn selection(renditions: &[Rendition]) -> io::Result<BTreeSet<Rendition>> {
     let wanted: BTreeSet<Rendition> = renditions.iter().copied().collect();
     if wanted.is_empty() {
-        return Err(caller::error("the job names no renditions"));
+        return Err(fault::caller("the job names no renditions"));
     }
     if wanted.len() != renditions.len() {
-        return Err(caller::error("the job names a rendition twice"));
+        return Err(fault::caller("the job names a rendition twice"));
     }
     Ok(wanted)
 }
@@ -261,7 +280,7 @@ fn downloads(
     }
 
     if flac {
-        fs::copy(base, partial(Rendition::Flac))?;
+        copy_contents(base, &partial(Rendition::Flac))?;
         tagging
             .vorbis
             .save_to_path(partial(Rendition::Flac), WriteOptions::new())
@@ -298,6 +317,17 @@ fn downloads(
     Ok((made, downloads_encode))
 }
 
+// `fs::copy` takes the mode too, and lofty cannot tag a copy made read-only
+fn copy_contents(from: &Path, to: &Path) -> io::Result<()> {
+    let mut source = fs::File::open(from)?;
+    let mut copy = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(to)?;
+    io::copy(&mut source, &mut copy).map(drop)
+}
+
 fn extension(path: &Path) -> String {
     path.extension()
         .map_or_default(|extension| extension.to_string_lossy().into_owned())
@@ -312,15 +342,16 @@ fn read_cover(cover: &Cover, policy: &DerivePolicy) -> io::Result<CoverImage> {
     let mut file = caller::open(&cover.path)?;
     let bytes = file.metadata()?.len();
     if bytes > policy.cover_max_bytes {
-        return Err(caller::error(format!(
+        return Err(fault::caller(format!(
             "cover is {bytes} bytes, over {}",
             policy.cover_max_bytes
         )));
     }
     let mut data = Vec::new();
-    file.read_to_end(&mut data)?;
+    file.read_to_end(&mut data)
+        .map_err(|error| fault::read_failed(&cover.path, &error))?;
     if !data.starts_with(JPEG_MAGIC) {
-        return Err(caller::error("cover is not a JPEG"));
+        return Err(fault::caller("cover is not a JPEG"));
     }
     Ok(CoverImage {
         picture: Picture::unchecked(data)
@@ -452,7 +483,7 @@ fn id3v2(tags: &Tags, replaygain: &ReplayGain, cover: Option<&CoverImage>) -> io
     if let (Some(date), Ok(id)) = (&tags.date, FrameId::new("TDRC")) {
         let timestamp: Timestamp = date
             .parse()
-            .map_err(|error| caller::error(format!("date {date}: {error}")))?;
+            .map_err(|error| fault::caller(format!("date {date}: {error}")))?;
         tag.insert(Frame::Timestamp(TimestampFrame::new(
             id,
             TextEncoding::UTF16,

@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::Instant;
@@ -8,7 +7,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::caller;
-use crate::decode::{self, Halt, Header, Samples};
+use crate::decode::{self, Halt, Header, Samples, Source};
 pub use crate::decode::{SampleFormat, Stop, Unopened};
 use crate::measure::loudness::{Absence, Reading};
 use crate::notice::{Notice, Refusal, RefusalCode, Warning, WarningCode};
@@ -71,12 +70,12 @@ pub struct Probed {
 }
 
 /// # Errors
-/// `InvalidInput` when the upload cannot be opened; a file the rules refuse is a verdict, not an error
+/// The caller's when the upload is missing or not a regular file, the host's when reading it fails; a refusal is a verdict, not an error
 pub fn probe(path: &Path, policy: &Policy) -> io::Result<Probed> {
-    let mut file = caller::open(path)?;
+    let mut upload = Source::of(caller::open_regular(path)?)?;
     let mut report = Report {
-        bytes: file.metadata()?.len(),
-        marker: read_marker(&mut file)?,
+        bytes: upload.length(),
+        marker: read_marker(&mut upload)?,
         ..Report::default()
     };
     if report.bytes > MAX_BYTES {
@@ -90,7 +89,7 @@ pub fn probe(path: &Path, policy: &Policy) -> io::Result<Probed> {
     Ok(Probed { report, verdict })
 }
 
-fn read_marker(file: &mut File) -> io::Result<String> {
+fn read_marker(file: &mut impl Read) -> io::Result<String> {
     let mut head = [0_u8; 4];
     let read = file.read(&mut head)?;
     Ok(head
@@ -203,10 +202,11 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
     let is_flac = decoder.is_flac();
     let finished = match decoder.finish() {
         Ok(finished) => finished,
-        Err(stop) => {
+        Err(Halt::Stopped(stop)) => {
             report.stopped_by = Some(stop);
             return Ok(());
         }
+        Err(Halt::Failed(error)) => return Err(error),
     };
     report.md5 = match finished.md5 {
         Some(true) => Md5::Match,
@@ -228,20 +228,19 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
         });
     }
     if report.container == Some("flac") {
-        report.trailing_bytes = flac_frames_offset(path)?
+        report.trailing_bytes = flac_frames_offset(&mut BufReader::new(Source::open(path)?))?
             .map(|offset| report.bytes.saturating_sub(offset + finished.packet_bytes));
     }
     Ok(())
 }
 
 // Symphonia keeps the first frame's offset private, so the metadata blocks are walked here
-fn flac_frames_offset(path: &Path) -> io::Result<Option<u64>> {
-    let mut file = BufReader::new(File::open(path)?);
+fn flac_frames_offset(file: &mut (impl Read + Seek)) -> io::Result<Option<u64>> {
     let mut offset = 0_u64;
     let mut head = [0_u8; 10];
     loop {
         file.seek(SeekFrom::Start(offset))?;
-        if file.read_exact(&mut head).is_err() {
+        if !filled(file, &mut head)? {
             return Ok(None);
         }
         if head.starts_with(b"fLaC") {
@@ -261,7 +260,7 @@ fn flac_frames_offset(path: &Path) -> io::Result<Option<u64>> {
     let mut block = [0_u8; 4];
     loop {
         file.seek(SeekFrom::Start(offset))?;
-        if file.read_exact(&mut block).is_err() {
+        if !filled(file, &mut block)? {
             return Ok(None);
         }
         let [flags, length @ ..] = block;
@@ -269,6 +268,14 @@ fn flac_frames_offset(path: &Path) -> io::Result<Option<u64>> {
         if flags & 0x80 != 0 {
             return Ok(Some(offset));
         }
+    }
+}
+
+fn filled(file: &mut impl Read, buffer: &mut [u8]) -> io::Result<bool> {
+    match file.read_exact(buffer) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -846,6 +853,47 @@ mod tests {
                 Err(Corrupt),
             ),
         ]
+    }
+
+    struct FailsFrom {
+        bytes: io::Cursor<Vec<u8>>,
+        at: u64,
+    }
+
+    impl Read for FailsFrom {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if self.bytes.position() >= self.at {
+                return Err(io::ErrorKind::ConnectionReset.into());
+            }
+            self.bytes.read(buffer)
+        }
+    }
+
+    impl Seek for FailsFrom {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.bytes.seek(to)
+        }
+    }
+
+    // `None` refuses a short tail that would pass, so a failed read must not return it
+    #[test]
+    fn the_metadata_walk_tells_a_failed_read_from_the_end() {
+        let flac = fixture_gen::build("flac-s16.flac").unwrap().bytes;
+        for at in [0, 4] {
+            let bytes = io::Cursor::new(flac.clone());
+            let walked = flac_frames_offset(&mut FailsFrom { bytes, at });
+            assert_eq!(
+                walked.map_err(|error| error.kind()),
+                Err(io::ErrorKind::ConnectionReset),
+                "{at}"
+            );
+        }
+        for length in [0, 3, 6] {
+            let walked = flac_frames_offset(&mut io::Cursor::new(flac[..length].to_vec()));
+            assert_eq!(walked.unwrap(), None, "{length}");
+        }
+        let walked = flac_frames_offset(&mut io::Cursor::new(flac));
+        assert!(walked.unwrap().is_some());
     }
 
     #[test]

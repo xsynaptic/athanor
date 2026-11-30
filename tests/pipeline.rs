@@ -491,6 +491,30 @@ fn a_tagged_stream_decodes_as_an_untagged_one_and_names_itself() {
     assert_eq!(tag.genre(), None);
 }
 
+// The sample count is read from ffmpeg's log, which cuts both titles at 255 bytes, inside a character
+#[test]
+#[ignore = "needs the toolbox's pinned tools; cargo xtask test-full runs it"]
+fn a_long_non_ascii_title_makes_a_stream() {
+    let directory = scratch("stream-long-title");
+    let name = "flac-s16.flac";
+    let upload = write(&directory, name, &fixture_gen::build(name).unwrap().bytes);
+    let ingested = ingest(&upload, &directory.join("ingest"));
+    for (run, title) in [
+        ("two-byte", "é".repeat(140)),
+        ("three-byte", format!("a{}", "日本".repeat(50))),
+    ] {
+        let (derived, out) = derive(
+            &directory.join("ingest/base.flac"),
+            &stream_job(&ingested, &json!({ "title": title })),
+            &directory.join(run),
+        );
+        only_rendition(&derived, "stream");
+        let file = lofty::read_from_path(out.join("stream.mp4")).unwrap();
+        let tag = file.primary_tag().unwrap();
+        assert_eq!(tag.title().as_deref(), Some(title.as_str()));
+    }
+}
+
 fn fold(bpm: f64, range: &Value) -> f64 {
     let low = range[0].as_f64().unwrap();
     let high = range[1].as_f64().unwrap();

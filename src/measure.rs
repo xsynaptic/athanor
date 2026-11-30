@@ -3,7 +3,7 @@ mod musical;
 mod wavedata;
 
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 use std::thread;
 use std::time::Instant;
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::commit::commit;
-use crate::decode::{self, Samples};
+use crate::decode::{self, Decoder, Samples};
 use crate::ffmpeg::{FFMPEG, Log, Pcm, RawInput, Simd};
 use crate::notice::{Notice, Warning, WarningCode};
 use crate::output::{OutputFile, hex};
@@ -212,7 +212,7 @@ pub(crate) fn measure(
     )?;
     commit(&out.join(wavedata::FILE), &file)?;
     let fingerprint = fingerprint_reading(&fingerprint_run, &policy.fingerprint)?;
-    let ffmpeg = subprocess::version(FFMPEG, "-version");
+    let ffmpeg = subprocess::version(FFMPEG, "-version")?;
     let loudness = decoded
         .meter
         .finish(decoded.true_peak, format!("{ffmpeg}, soxr 8x"));
@@ -263,7 +263,7 @@ fn fingerprint_reading(
     finished: &subprocess::Finished,
     policy: &FingerprintPolicy,
 ) -> io::Result<Fingerprint> {
-    let analyzer = subprocess::version(FPCALC, "-version");
+    let analyzer = subprocess::version(FPCALC, "-version")?;
     let recipe = recipe::of(policy)?;
     if !finished.succeeded() && finished.stderr.contains("Empty fingerprint") {
         return Ok(Fingerprint::Absent {
@@ -352,32 +352,11 @@ fn decode_pass(base: &Path, waveform: &WaveformPolicy) -> io::Result<Decoded> {
         ]
         .map(str::to_owned),
     );
-    let mut tally = Tally {
-        clipping: Clipping {
-            run_threshold: CLIP_RUN,
-            open_runs: vec![0; channels],
-            ..Clipping::default()
-        },
-        pairs: wavedata::Pairs::default(),
-        hasher: Sha256::new(),
-        floats: Vec::new(),
-        bytes: Vec::new(),
-        wide_bytes: Vec::new(),
-    };
+    let mut tally = Tally::new(channels);
     let (bands, log) = run_piped(
         FFMPEG,
         &args,
-        |stdin| {
-            while let Some(chunk) = decoder.next()? {
-                let Samples::Int(wide) = chunk.samples else {
-                    return Err(io::Error::other("base decodes to float samples"));
-                };
-                tally.chunk(wide, channels);
-                meter.add(&tally.floats).map_err(io::Error::other)?;
-                stdin.write_all(&tally.bytes)?;
-            }
-            Ok(())
-        },
+        |stdin| feed(&mut decoder, channels, &mut tally, &mut meter, stdin),
         wavedata::reduce_bands,
     )?;
     let Tally {
@@ -399,6 +378,24 @@ fn decode_pass(base: &Path, waveform: &WaveformPolicy) -> io::Result<Decoded> {
     })
 }
 
+fn feed(
+    decoder: &mut Decoder,
+    channels: usize,
+    tally: &mut Tally,
+    meter: &mut Meter,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    while let Some(chunk) = decoder.next()? {
+        let Samples::Int(wide) = chunk.samples else {
+            return Err(io::Error::other("base decodes to float samples"));
+        };
+        tally.chunk(wide, channels);
+        meter.add(&tally.floats).map_err(io::Error::other)?;
+        out.write_all(&tally.bytes)?;
+    }
+    decoder.require_md5()
+}
+
 struct Tally {
     clipping: Clipping,
     pairs: wavedata::Pairs,
@@ -409,6 +406,21 @@ struct Tally {
 }
 
 impl Tally {
+    fn new(channels: usize) -> Self {
+        Self {
+            clipping: Clipping {
+                run_threshold: CLIP_RUN,
+                open_runs: vec![0; channels],
+                ..Clipping::default()
+            },
+            pairs: wavedata::Pairs::default(),
+            hasher: Sha256::new(),
+            floats: Vec::new(),
+            bytes: Vec::new(),
+            wide_bytes: Vec::new(),
+        }
+    }
+
     fn chunk(&mut self, wide: &[i32], channels: usize) {
         self.floats.clear();
         self.bytes.clear();
@@ -443,6 +455,27 @@ impl Tally {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fault::{self, Class};
+
+    #[test]
+    fn a_base_whose_md5_does_not_match_is_never_measured() {
+        for (name, expected) in [
+            ("flac-s16.flac", None),
+            ("flac-md5-mismatch.flac", Some(Class::Internal)),
+            ("flac-md5-unset.flac", Some(Class::Internal)),
+        ] {
+            let (mut decoder, spec) = decode::open_fixture(name);
+            let fed = feed(
+                &mut decoder,
+                spec.channels,
+                &mut Tally::new(spec.channels),
+                &mut Meter::new(spec.channels, spec.rate).unwrap(),
+                &mut io::sink(),
+            );
+            let class = fed.as_ref().err().map(fault::class);
+            assert_eq!(class, expected, "{name}: {fed:?}");
+        }
+    }
 
     #[test]
     fn only_astats_minus_inf_reads_as_digital_silence() {

@@ -219,7 +219,7 @@ fn alac_depth_is_the_cookie_s_not_the_caf_description_s() {
 #[test]
 fn a_header_walk_that_spends_the_budget_refuses_as_decode_too_slow() {
     let mut tight = policy::DEFAULT;
-    tight.decode_budget.grace_cpu_seconds = 0.05;
+    tight.decode_budget.grace_cpu_seconds = 0.005;
     let signal = Signal::sine(44_100, 4_410, &[997.0, 1499.0], -3.0);
     let plain = fixture_gen::caf_s16_after_unknown_chunks(&signal, 0).unwrap();
     let probed = probe_bytes("probe-budget", "plain.caf", &plain, &tight);
@@ -227,4 +227,40 @@ fn a_header_walk_that_spends_the_budget_refuses_as_decode_too_slow() {
     let walked = fixture_gen::caf_s16_after_unknown_chunks(&signal, 1_000_000).unwrap();
     let probed = probe_bytes("probe-budget", "unknown-chunks.caf", &walked, &tight);
     assert_eq!(refusal_code(&probed), Some(RefusalCode::DecodeTooSlow));
+}
+
+// `co64` is 4 bytes longer than `stco`, so every enclosing atom's size grows by 4
+fn with_chunk_offset(m4a: &[u8], offset: u64) -> Vec<u8> {
+    let at = |kind: &[u8; 4]| m4a.windows(4).position(|window| window == kind).unwrap() - 4;
+    let mut bytes = m4a.to_vec();
+    for kind in [b"moov", b"trak", b"mdia", b"minf", b"stbl"] {
+        let size = at(kind)..at(kind) + 4;
+        let grown = u32::from_be_bytes(bytes[size.clone()].try_into().unwrap()) + 4;
+        bytes[size].copy_from_slice(&grown.to_be_bytes());
+    }
+    let mut co64 = 24_u32.to_be_bytes().to_vec();
+    co64.extend(b"co64\0\0\0\0\0\0\0\x01");
+    co64.extend(offset.to_be_bytes());
+    let stco = at(b"stco");
+    bytes.splice(stco..stco + 20, co64);
+    bytes
+}
+
+// Some larger offsets, such as 2^63 + 2^20, trip an assert in Symphonia and are refused as `corrupt` instead
+#[test]
+fn a_chunk_offset_past_any_file_s_end_is_refused_as_truncated() {
+    let m4a = fixture_gen::build("alac-s16.m4a").unwrap().bytes;
+    for (name, offset) in [
+        ("co64-2-44.m4a", 1 << 44),
+        ("co64-2-63-5.m4a", (1 << 63) + 5),
+    ] {
+        let bytes = with_chunk_offset(&m4a, offset);
+        let probed = probe_bytes("probe-bytes", name, &bytes, &policy::DEFAULT);
+        assert_eq!(
+            refusal_code(&probed),
+            Some(RefusalCode::Truncated),
+            "{name}: {:?}",
+            probed.verdict
+        );
+    }
 }

@@ -92,7 +92,7 @@ pub(crate) fn make(
         file,
         recipe: recipe::of(policy)?,
         codec: policy.codec,
-        encoder: format!("{}, libopus", subprocess::version(FFMPEG, "-version")),
+        encoder: format!("{}, libopus", subprocess::version(FFMPEG, "-version")?),
         filter: encoded.filter,
         bitrate_kbps: policy.bitrate_kbps,
         average_kbps,
@@ -284,7 +284,7 @@ fn measure(
             "stream decoded to {raw_frames} frames, short of the {end} its delay and count need"
         )));
     }
-    let ffmpeg = subprocess::version(FFMPEG, "-version");
+    let ffmpeg = subprocess::version(FFMPEG, "-version")?;
     let loudness = meter.finish(true_peak_reading(&log)?, format!("{ffmpeg}, soxr 8x"));
     Ok(Decoded {
         decoder: format!("{ffmpeg}, {DECODER}"),

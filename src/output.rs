@@ -26,7 +26,7 @@ impl OutputFile {
     }
 }
 
-pub(crate) fn hash(file: &mut File) -> io::Result<(u64, String)> {
+pub(crate) fn hash(file: &mut impl Read) -> io::Result<(u64, String)> {
     let mut hasher = Sha256::new();
     let mut chunk = vec![0_u8; 1 << 20];
     let mut bytes = 0_u64;

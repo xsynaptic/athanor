@@ -1,5 +1,6 @@
+mod source;
+
 use std::any::Any;
-use std::fs::File;
 use std::io::{self, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
@@ -21,12 +22,15 @@ use symphonia::core::codecs::audio::{
 use symphonia::core::errors::Error as DecodeError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
-use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 use symphonia_common::apple::audio::alac::MagicCookie;
 
-use crate::fault;
 use crate::policy::DecodeBudget;
+
+use source::{ReadAt, ReadFailure};
+
+pub(crate) use source::Source;
 
 const LOSSY_CODECS: &[AudioCodecId] = &[
     CODEC_ID_AAC,
@@ -126,6 +130,7 @@ pub(crate) struct Chunk<'chunk> {
     pub(crate) samples: Samples<'chunk>,
 }
 
+#[derive(Debug)]
 pub(crate) enum Halt {
     // Cancellation and other faults of the tool, never the file's
     Failed(io::Error),
@@ -150,6 +155,7 @@ pub(crate) struct Finished {
 pub(crate) struct Decoder {
     reader: Box<dyn FormatReader>,
     audio: Box<dyn AudioDecoder>,
+    failure: ReadFailure,
     track_id: u32,
     codec_id: AudioCodecId,
     packet_bytes: u64,
@@ -169,17 +175,22 @@ pub(crate) struct Opened {
 
 // The upload as probe first meets it; a file that never reaches a decoder is `Unopened`, not an error
 pub(crate) fn open(path: &Path, budget: Option<DecodeBudget>) -> io::Result<Opened> {
-    open_source(Box::new(File::open(path)?), budget)
+    open_source(Source::open(path)?, budget)
 }
 
-fn open_source(source: Box<dyn MediaSource>, budget: Option<DecodeBudget>) -> io::Result<Opened> {
+fn open_source<Device: ReadAt + 'static>(
+    source: Source<Device>,
+    budget: Option<DecodeBudget>,
+) -> io::Result<Opened> {
     // Before the open, since a header of many chunks costs CPU in the reader's walk before any packet
     let started_cpu = thread_cpu_seconds();
     let mut header = Header::default();
-    let opened = open_decoder(source, &mut header)?;
+    let failure = source.failure();
+    let opened = open_decoder(source, &failure, &mut header)?;
     let decoder = opened.map(|(reader, audio, track_id, params)| Decoder {
         reader,
         audio,
+        failure,
         track_id,
         codec_id: params.codec,
         packet_bytes: 0,
@@ -196,7 +207,14 @@ fn open_source(source: Box<dyn MediaSource>, budget: Option<DecodeBudget>) -> io
 
 // The tool's own base, or an upload probe accepted, so anything short of a clean open is a fault
 pub(crate) fn open_known(path: &Path) -> io::Result<(Decoder, Spec)> {
-    let Opened { header, decoder } = open(path, None)?;
+    known(path, Source::open(path)?)
+}
+
+fn known<Device: ReadAt + 'static>(
+    path: &Path,
+    source: Source<Device>,
+) -> io::Result<(Decoder, Spec)> {
+    let Opened { header, decoder } = open_source(source, None)?;
     let decoder = decoder.map_err(|unopened| {
         io::Error::other(format!("{} does not open: {unopened:?}", path.display()))
     })?;
@@ -209,6 +227,13 @@ pub(crate) fn open_known(path: &Path) -> io::Result<(Decoder, Spec)> {
     Ok((decoder, Spec { rate, channels }))
 }
 
+#[cfg(test)]
+pub(crate) fn open_fixture(name: &str) -> (Decoder, Spec) {
+    let bytes = fixture_gen::build(name).unwrap().bytes;
+    let length = bytes.len() as u64;
+    known(Path::new(name), Source::new(bytes, length)).unwrap()
+}
+
 type Parts = (
     Box<dyn FormatReader>,
     Box<dyn AudioDecoder>,
@@ -216,11 +241,12 @@ type Parts = (
     AudioCodecParameters,
 );
 
-fn open_decoder(
-    source: Box<dyn MediaSource>,
+fn open_decoder<Device: ReadAt + 'static>(
+    source: Source<Device>,
+    failure: &ReadFailure,
     header: &mut Header,
 ) -> io::Result<Result<Parts, Unopened>> {
-    let stream = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
+    let stream = MediaSourceStream::new(Box::new(source), MediaSourceStreamOptions::default());
     let probed = guarded(|| {
         symphonia::default::get_probe().probe(
             &Hint::new(),
@@ -229,11 +255,9 @@ fn open_decoder(
             MetadataOptions::default(),
         )
     });
+    failure.check()?;
     let format = match probed {
         Ok(Ok(format)) => format,
-        Ok(Err(DecodeError::IoError(error))) if error.raw_os_error().is_some() => {
-            return Err(read_failed(&error));
-        }
         Ok(Err(error)) => {
             return Ok(Err(Unopened::UnknownFormat {
                 detail: error.to_string(),
@@ -324,12 +348,10 @@ impl Decoder {
             let format = copy_interleaved(&buffer, &mut self.ints, &mut self.floats);
             Ok(Some((spec, frames, format)))
         });
+        self.failure.check().map_err(Halt::Failed)?;
         let (spec, frames, format) = match decoded {
             Ok(Ok(Some(chunk))) => chunk,
             Ok(Ok(None)) => return Ok(None),
-            Ok(Err(DecodeError::IoError(error))) if error.raw_os_error().is_some() => {
-                return Err(Halt::Failed(read_failed(&error)));
-            }
             Ok(Err(error)) => return Err(Halt::Stopped(Stop::from_decode(&error))),
             Err(detail) => return Err(Halt::Stopped(Stop::Panicked { detail })),
         };
@@ -365,15 +387,27 @@ impl Decoder {
             }
             out.write_all(&bytes)?;
         }
-        Ok(())
+        self.require_md5()
+    }
+
+    // Every base carries an MD5, so a missing one means damage too
+    pub(crate) fn require_md5(&mut self) -> io::Result<()> {
+        if self.verify()? == Some(true) {
+            return Ok(());
+        }
+        Err(io::Error::other("base FLAC's MD5 does not verify"))
     }
 
     // A decoder that panicked is in no state to verify anything, so call this only after a clean end or a stop
-    pub(crate) fn finish(mut self) -> Result<Finished, Stop> {
-        let md5 = guarded(|| self.audio.finalize().verify_ok)
-            .map_err(|detail| Stop::Panicked { detail })?;
+    fn verify(&mut self) -> Result<Option<bool>, Halt> {
+        let verified = guarded(|| self.audio.finalize().verify_ok);
+        self.failure.check().map_err(Halt::Failed)?;
+        verified.map_err(|detail| Halt::Stopped(Stop::Panicked { detail }))
+    }
+
+    pub(crate) fn finish(mut self) -> Result<Finished, Halt> {
         Ok(Finished {
-            md5,
+            md5: self.verify()?,
             packet_bytes: self.packet_bytes,
         })
     }
@@ -425,11 +459,6 @@ fn copy_interleaved(
     }
 }
 
-// The OS refused a read, which the file cannot cause; Symphonia's own end-of-stream and size errors carry no OS code
-fn read_failed(error: &io::Error) -> io::Error {
-    fault::host(error.kind(), format!("read failed: {error}"))
-}
-
 // Symphonia's own arithmetic overflows on some malformed headers; only its calls are guarded, so a panic in ours stays a bug
 // Relies on the default `panic = "unwind"`
 fn guarded<T>(call: impl FnOnce() -> T) -> Result<T, String> {
@@ -467,69 +496,72 @@ fn codec_name(codec: AudioCodecId) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Cursor, Read, Seek, SeekFrom};
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
 
+    use super::source::tests::FailsOnce;
     use super::*;
+    use crate::fault::{self, Class};
 
-    // A device that fails reads past `fails_at`, as a dying disk or a dropped network mount does
-    struct Failing {
-        bytes: Cursor<Vec<u8>>,
-        fails_at: u64,
+    const SWEEP: u64 = 40;
+
+    fn read_whole<Device: ReadAt + 'static>(source: Source<Device>) -> Result<String, Halt> {
+        let opened = open_source(source, None).map_err(Halt::Failed)?;
+        let mut decoder = match opened.decoder {
+            Ok(decoder) => decoder,
+            Err(unopened) => return Ok(format!("{unopened:?}")),
+        };
+        while decoder.next()?.is_some() {}
+        let finished = decoder.finish()?;
+        Ok(format!("decoded, MD5 {:?}", finished.md5))
     }
 
-    impl Read for Failing {
-        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            if self.bytes.position() >= self.fails_at {
-                return Err(io::Error::from_raw_os_error(
-                    rustix::io::Errno::IO.raw_os_error(),
-                ));
-            }
-            let room =
-                usize::try_from(self.fails_at - self.bytes.position()).map_err(io::Error::other)?;
-            let end = buffer.len().min(room);
-            self.bytes.read(&mut buffer[..end])
-        }
-    }
-
-    impl Seek for Failing {
-        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-            self.bytes.seek(position)
-        }
-    }
-
-    impl MediaSource for Failing {
-        fn is_seekable(&self) -> bool {
-            true
-        }
-
-        fn byte_len(&self) -> Option<u64> {
-            Some(self.bytes.get_ref().len() as u64)
-        }
-    }
-
-    // A read the device failed says nothing about the upload, so it is a retry, never a `corrupt` refusal
     #[test]
-    fn a_failed_read_mid_decode_is_a_host_fault() {
-        let bytes = fixture_gen::build("wav-s16.wav").unwrap().bytes;
-        let fails_at = bytes.len() as u64 / 2;
-        let source = Failing {
-            bytes: Cursor::new(bytes),
-            fails_at,
-        };
-        let mut decoder = open_source(Box::new(source), None)
-            .unwrap()
-            .decoder
-            .unwrap();
-        let halt = loop {
-            match decoder.next() {
-                Ok(Some(_)) => {}
-                Ok(None) => panic!("decoded past the failed read"),
-                Err(halt) => break halt,
+    fn a_read_that_fails_once_is_never_a_verdict() {
+        for name in [
+            "wav-s16.wav",
+            "aiff-s16.aiff",
+            "caf-s16.caf",
+            "flac-s16.flac",
+            "flac-s24.flac",
+            "alac-s16.m4a",
+        ] {
+            let bytes = fixture_gen::build(name).unwrap().bytes;
+            let length = bytes.len() as u64;
+            for step in 0..=SWEEP {
+                let at = (length - 1) * step / SWEEP;
+                let device = FailsOnce::new(&bytes, at, io::ErrorKind::ConnectionReset);
+                let failures = Arc::clone(&device.failures);
+                let outcome = read_whole(Source::new(device, length));
+                assert_eq!(failures.load(Ordering::Relaxed), 1, "{name} at {at}");
+                assert!(
+                    matches!(&outcome, Err(Halt::Failed(error)) if fault::class(error) == Class::Host),
+                    "{name} at {at}: {outcome:?}"
+                );
             }
-        };
-        let Halt::Failed(error) = halt else {
-            panic!("a read error became a verdict");
-        };
-        assert!(fault::is_host(&error), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_file_lost_after_its_first_open_is_internal() {
+        let lost = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-base.flac");
+        let known = open_known(&lost).err().unwrap();
+        assert_eq!(fault::class(&known), Class::Internal, "{known}");
+        let reopened = open(&lost, None).err().unwrap();
+        assert_eq!(fault::class(&reopened), Class::Internal, "{reopened}");
+    }
+
+    #[test]
+    fn a_base_whose_md5_does_not_match_is_never_rendered() {
+        for (name, expected) in [
+            ("flac-s16.flac", None),
+            ("flac-md5-mismatch.flac", Some(Class::Internal)),
+            ("flac-md5-unset.flac", Some(Class::Internal)),
+        ] {
+            let (mut decoder, _) = open_fixture(name);
+            let written = decoder.write_s16(&mut io::sink());
+            let class = written.as_ref().err().map(fault::class);
+            assert_eq!(class, expected, "{name}: {written:?}");
+        }
     }
 }

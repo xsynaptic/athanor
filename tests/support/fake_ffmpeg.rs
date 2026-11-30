@@ -37,7 +37,17 @@ fn executable() -> &'static Path {
     })
 }
 
-const MODES: [&str; 6] = ["exit", "enospc", "stop-reading", "killed", "hang", "flood"];
+const MODES: [&str; 9] = [
+    "abort",
+    "exit",
+    "enospc",
+    "cut-character",
+    "cut-character-enospc",
+    "stop-reading",
+    "killed",
+    "hang",
+    "flood",
+];
 
 // `ffmpeg` for the front of PATH, and the fake under each mode's name (`ffmpeg-killed`) for a test that cannot set its environment
 // Made once, since tests run in parallel

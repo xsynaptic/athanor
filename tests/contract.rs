@@ -1,8 +1,10 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use assert_cmd::cargo::{cargo_bin, cargo_bin_cmd};
 use serde_json::Value;
@@ -169,6 +171,18 @@ fn a_directory_as_the_upload_exits_64() {
         .code(64);
 }
 
+#[test]
+fn an_upload_that_is_not_a_regular_file_exits_64() {
+    let directory = scratch("device-upload");
+    cargo_bin_cmd!("athanor")
+        .arg("probe")
+        .arg("/dev/null")
+        .arg("--out")
+        .arg(directory.join("out"))
+        .assert()
+        .code(64);
+}
+
 // The partial manifest's path is taken by a directory, so the commit fails after the probe succeeds
 #[test]
 fn an_internal_error_exits_70_and_removes_a_stale_manifest() {
@@ -274,6 +288,95 @@ fn derive_caller_errors_exit_64() {
         derive_exits("big-cover", &job("2012-05-01"), Some(&oversized)),
         64
     );
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The job is the caller's input, written here as a caller would"
+)]
+#[test]
+fn a_nul_in_a_stream_tag_exits_64_with_nothing_written() {
+    let directory = scratch("nul-tag");
+    let base = write_fixture(&directory, DERIVE_BASE);
+    let mut job = job("2012-05-01");
+    job["renditions"] = serde_json::json!(["stream", "flac"]);
+    job["tags"]["title"] = Value::from("Fix\0ture");
+    let job_path = directory.join("job.json");
+    fs::write(&job_path, serde_json::to_vec(&job).unwrap()).unwrap();
+    let out = directory.join("out");
+    cargo_bin_cmd!("athanor")
+        .arg("derive")
+        .arg(&base)
+        .arg("--job")
+        .arg(&job_path)
+        .arg("--out")
+        .arg(&out)
+        .assert()
+        .code(64);
+    let written: Vec<_> = fs::read_dir(&out)
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(written.is_empty(), "{written:?}");
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode()
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The job is the caller's input, written here as a caller would"
+)]
+#[test]
+fn a_read_only_base_makes_a_download_as_writable_as_any_output() {
+    let directory = scratch("read-only-base");
+    let base = write_fixture(&directory, DERIVE_BASE);
+    fs::set_permissions(&base, fs::Permissions::from_mode(0o444)).unwrap();
+    let job_path = directory.join("job.json");
+    fs::write(&job_path, serde_json::to_vec(&job("2012-05-01")).unwrap()).unwrap();
+    let out = directory.join("out");
+    cargo_bin_cmd!("athanor")
+        .arg("derive")
+        .arg(&base)
+        .arg("--job")
+        .arg(&job_path)
+        .arg("--out")
+        .arg(&out)
+        .assert()
+        .code(0);
+    assert_eq!(mode(&out.join("download.flac")), mode(&out.join(MANIFEST)));
+}
+
+// Opening the FIFO would block until the timeout
+#[expect(
+    clippy::disallowed_methods,
+    reason = "mkfifo has no std equivalent; the job is the caller's input, written here as a caller would"
+)]
+#[test]
+fn a_fifo_as_the_base_exits_64() {
+    let directory = scratch("fifo-base");
+    let base = directory.join("base.flac");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&base)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let job_path = directory.join("job.json");
+    fs::write(&job_path, serde_json::to_vec(&job("2012-05-01")).unwrap()).unwrap();
+    cargo_bin_cmd!("athanor")
+        .arg("derive")
+        .arg(&base)
+        .arg("--job")
+        .arg(&job_path)
+        .arg("--out")
+        .arg(directory.join("out"))
+        .timeout(Duration::from_secs(10))
+        .assert()
+        .code(64);
 }
 
 #[expect(

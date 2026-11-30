@@ -49,6 +49,18 @@ fn main() -> ExitCode {
             eprintln!("Error writing trailer of base.flac.partial: No space left on device");
             ExitCode::from(228)
         }
+        "cut-character" => {
+            drain(reads_stdin);
+            log_cut_character();
+            eprintln!("Number of samples: 1");
+            ExitCode::SUCCESS
+        }
+        "cut-character-enospc" => {
+            drain(reads_stdin);
+            log_cut_character();
+            eprintln!("Error writing trailer of base.flac.partial: No space left on device");
+            ExitCode::from(228)
+        }
         "stop-reading" => {
             let mut head = [0_u8; 4096];
             let _read = io::stdin().read(&mut head);
@@ -57,6 +69,10 @@ fn main() -> ExitCode {
         "killed" => {
             drain_some(reads_stdin);
             kill_self()
+        }
+        "abort" => {
+            drain_some(reads_stdin);
+            std::process::abort()
         }
         "hang" => {
             thread::sleep(HANG);
@@ -77,6 +93,13 @@ fn main() -> ExitCode {
             eprintln!("fake: unknown {MODE} {other:?}");
             ExitCode::from(2)
         }
+    }
+}
+
+// ffmpeg cuts a logged tag at 255 bytes, even in the middle of a character
+fn log_cut_character() {
+    if let Err(error) = io::stderr().write_all(b"  title : \xc3\n") {
+        eprintln!("fake: {error}");
     }
 }
 

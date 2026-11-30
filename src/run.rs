@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{self, BufReader};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -11,6 +11,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::base::Base;
+use crate::fault::Class;
 use crate::manifest::{self, IngestPolicy, Manifest};
 use crate::measure::Measurements;
 use crate::probe::{Report, Verdict};
@@ -162,16 +163,20 @@ fn schema() -> ExitCode {
 }
 
 fn failed(error: &io::Error) -> ExitCode {
-    if error.kind() == io::ErrorKind::InvalidInput {
-        tracing::error!(%error, "caller error");
-        return ExitCode::from(EX_USAGE);
+    match fault::class(error) {
+        Class::Caller => {
+            tracing::error!(%error, "caller error");
+            ExitCode::from(EX_USAGE)
+        }
+        Class::Host => {
+            tracing::error!(%error, "retryable");
+            ExitCode::from(EX_TEMPFAIL)
+        }
+        Class::Internal => {
+            tracing::error!(%error, "internal error");
+            ExitCode::from(EX_SOFTWARE)
+        }
     }
-    if fault::is_host(error) {
-        tracing::error!(%error, "retryable");
-        return ExitCode::from(EX_TEMPFAIL);
-    }
-    tracing::error!(%error, "internal error");
-    ExitCode::from(EX_SOFTWARE)
 }
 
 // A manifest left by an earlier run would read as this run's success
@@ -218,17 +223,11 @@ fn execute(work: &Work) -> io::Result<Finished> {
         Work::Derive { base, job, out } => {
             let policy = policy::DEFAULT.derive;
             let derived = progress::stage(Stage::Derive, || {
-                derive::derive(base, &read_job(job)?, out, &policy)
+                derive::derive(base, &caller::read_json(job)?, out, &policy)
             })?;
             Finished::of(manifest::Derive { policy, derived }, false)
         }
     }
-}
-
-fn read_job(path: &Path) -> io::Result<derive::Job> {
-    let file = BufReader::new(caller::open(path)?);
-    serde_json::from_reader(file)
-        .map_err(|error| caller::error(format!("{}: {error}", path.display())))
 }
 
 fn ingest(path: &Path, out: &Path) -> io::Result<Finished> {

@@ -1,4 +1,4 @@
-use std::io::{self, BufReader};
+use std::io;
 use std::path::Path;
 
 use schemars::JsonSchema;
@@ -60,10 +60,8 @@ struct ManifestMeasurements {
 }
 
 /// # Errors
-/// `InvalidInput` when the manifest cannot be read or is not an accepted ingest's
+/// The caller's when the manifest is missing or is not from an accepted ingest, the host's when reading it fails
 pub fn read_manifest(path: &Path) -> io::Result<TrackLoudness> {
-    let file = BufReader::new(caller::open(path)?);
-    let manifest: Manifest = serde_json::from_reader(file)
-        .map_err(|error| caller::error(format!("{}: {error}", path.display())))?;
+    let manifest: Manifest = caller::read_json(path)?;
     Ok(manifest.measurements.loudness)
 }

@@ -6,7 +6,7 @@ use std::thread;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::decode::{self, Samples};
+use crate::decode::{self, Decoder, Samples};
 use crate::policy::AnalyzerPolicy;
 use crate::subprocess::{self, run};
 
@@ -77,8 +77,8 @@ pub(crate) struct Tempo {
 }
 
 pub(crate) fn analyze(base: &Path, out: &Path, policy: &AnalyzerPolicy) -> io::Result<(Bpm, Key)> {
-    let bpm_analyzer = subprocess::version(QM_BEATS, "--version");
-    let key_analyzer = subprocess::version(KEYDETECT, "--version");
+    let bpm_analyzer = subprocess::version(QM_BEATS, "--version")?;
+    let key_analyzer = subprocess::version(KEYDETECT, "--version")?;
     let wav = out.join("analysis.wav");
     let written = write_mono_wav(base, &wav, policy.max_seconds);
     let Some(()) = written? else {
@@ -182,21 +182,10 @@ fn write_mono_wav(base: &Path, path: &Path, max_seconds: f64) -> io::Result<Opti
         .open(path)?;
     let mut writer = BufWriter::with_capacity(1 << 20, file);
     writer.write_all(&wav_header(rate, 0))?;
-    while let Some(chunk) = decoder.next()? {
-        let Samples::Int(wide) = chunk.samples else {
-            return Err(io::Error::other("base decodes to float samples"));
-        };
-        for frame in wide.chunks_exact(channels) {
-            let sum: i32 = frame.iter().map(|sample| sample >> 16).sum();
-            let channel_count = i32::try_from(channels).unwrap_or(1);
-            let mono = i16::try_from(sum / channel_count).unwrap_or_default();
-            writer.write_all(&mono.to_le_bytes())?;
-        }
-        if decoder.frames() > max_frames {
-            drop(writer);
-            fs::remove_file(path)?;
-            return Ok(None);
-        }
+    if write_mono(&mut decoder, channels, max_frames, &mut writer)?.is_none() {
+        drop(writer);
+        fs::remove_file(path)?;
+        return Ok(None);
     }
     let data_bytes = u32::try_from(decoder.frames() * 2).map_err(io::Error::other)?;
     let mut file = writer
@@ -205,6 +194,30 @@ fn write_mono_wav(base: &Path, path: &Path, max_seconds: f64) -> io::Result<Opti
     file.seek(SeekFrom::Start(0))?;
     file.write_all(&wav_header(rate, data_bytes))?;
     file.sync_all()?;
+    Ok(Some(()))
+}
+
+fn write_mono(
+    decoder: &mut Decoder,
+    channels: usize,
+    max_frames: u64,
+    out: &mut dyn Write,
+) -> io::Result<Option<()>> {
+    while let Some(chunk) = decoder.next()? {
+        let Samples::Int(wide) = chunk.samples else {
+            return Err(io::Error::other("base decodes to float samples"));
+        };
+        for frame in wide.chunks_exact(channels) {
+            let sum: i32 = frame.iter().map(|sample| sample >> 16).sum();
+            let channel_count = i32::try_from(channels).unwrap_or(1);
+            let mono = i16::try_from(sum / channel_count).unwrap_or_default();
+            out.write_all(&mono.to_le_bytes())?;
+        }
+        if decoder.frames() > max_frames {
+            return Ok(None);
+        }
+    }
+    decoder.require_md5()?;
     Ok(Some(()))
 }
 
@@ -335,6 +348,22 @@ fn usize_to_float(value: usize) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fault::{self, Class};
+
+    #[test]
+    fn a_base_whose_md5_does_not_match_is_never_analyzed() {
+        for (name, max_frames, expected) in [
+            ("flac-s16.flac", u64::MAX, Ok(Some(()))),
+            ("flac-md5-mismatch.flac", u64::MAX, Err(Class::Internal)),
+            ("flac-md5-unset.flac", u64::MAX, Err(Class::Internal)),
+            ("flac-md5-mismatch.flac", 0, Ok(None)),
+        ] {
+            let (mut decoder, spec) = decode::open_fixture(name);
+            let written = write_mono(&mut decoder, spec.channels, max_frames, &mut io::sink());
+            let class = written.as_ref().map(|done| *done).map_err(fault::class);
+            assert_eq!(class, expected, "{name}: {written:?}");
+        }
+    }
 
     #[test]
     fn fold_moves_by_octaves_into_the_range() {
