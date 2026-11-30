@@ -1,4 +1,4 @@
-//! A stand-in for ffmpeg that fails as its mode names, so the step grade covers child faults without the toolbox
+//! A stand-in for ffmpeg that fails as its mode names, so `cargo xtask check` covers child faults without Docker
 //! The mode is the name it runs under (`ffmpeg-killed`), or `FAKE_FFMPEG` when it runs as plain `ffmpeg` from PATH
 #![expect(
     clippy::disallowed_methods,

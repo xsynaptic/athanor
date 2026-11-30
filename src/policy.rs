@@ -146,7 +146,7 @@ pub(crate) struct FingerprintPolicy {
     pub(crate) length_seconds: u32,
 }
 
-// Thread CPU time, so a congested box cannot trip it; wall-clock limits belong to the caller's job timeout
+// Thread CPU time, so a busy host cannot trip it; wall-clock limits belong to the caller
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct DecodeBudget {
     pub grace_cpu_seconds: f64,

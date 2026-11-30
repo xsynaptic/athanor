@@ -24,7 +24,7 @@ fn measure(signal: &Signal, true_peak_dbtp: f64) -> Loudness {
     )
 }
 
-// Through JSON, as etherloom stores and returns it
+// Through JSON, as a caller stores and returns it
 fn stored(loudness: &Loudness) -> TrackLoudness {
     serde_json::from_value(serde_json::to_value(loudness).unwrap()).unwrap()
 }

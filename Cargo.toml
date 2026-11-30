@@ -7,7 +7,7 @@ license = "MIT"
 publish = false
 rust-version = "1.100"
 
-# Levels stay at warn; `-D warnings` in the gate makes them fail
+# Levels stay at warn; `-D warnings` in `cargo xtask check` makes them fail
 [workspace.lints.rust]
 let_underscore_drop = "warn"
 redundant_lifetimes = "warn"
@@ -15,7 +15,6 @@ rust_2018_idioms = { level = "warn", priority = -1 }
 trivial_numeric_casts = "warn"
 unit_bindings = "warn"
 unreachable_pub = "warn"
-# `#[expect]` can't lift `forbid`; a workspace with one unsafe crate sets `warn` and that crate expects it
 unsafe_code = "forbid"
 unused_lifetimes = "warn"
 unused_qualifications = "warn"

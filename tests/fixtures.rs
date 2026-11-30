@@ -150,7 +150,7 @@ fn truncated_fixtures_decode_a_strict_prefix() {
     }
 }
 
-// Pins the RF64 refusal to the reason behind it: when this fails, Symphonia reads RF64 and the decision is due a revisit
+// Fails once Symphonia reads RF64, when the refusal is due a revisit
 #[test]
 fn rf64_is_unreadable_by_symphonia() {
     let fixtures = fixtures_of(|kind| kind == Kind::Rf64).unwrap();

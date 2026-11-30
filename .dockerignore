@@ -1,4 +1,4 @@
-# Only what the tools and the release binary build from enters the context; target/ and the local audio stay out
+# Only what the tools and the release binary build from
 *
 !rust-toolchain.toml
 !native/keydetect.cpp

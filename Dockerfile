@@ -1,7 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# The tool's pins: ffmpeg's build moves base bytes, so etherloom's worker image takes its tools, their pins and native/ from this file
-# cargo xtask image builds the last stage, the tool itself; cargo xtask test-full builds the toolbox
+# ffmpeg's build moves base bytes, so a caller's image takes its tools, their pins and native/ from here
 
 FROM debian:trixie-slim AS tools
 ARG TARGETARCH
@@ -50,7 +49,7 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends \
      build-essential cmake libfftw3-dev ca-certificates git \
   && rm -rf /var/lib/apt/lists/*
-# cmake leaves it unoptimized without flags; -ffp-contract=off and -fno-builtin keep its chromagram bit-identical to that build at an eighth of the CPU
+# cmake builds it unoptimized; these flags keep the chromagram bit-identical to that at an eighth of the CPU
 RUN git clone --depth 1 --branch "${LIBKEYFINDER_VERSION}" \
      https://github.com/mixxxdj/libkeyfinder.git /tmp/libkeyfinder \
   && cmake -DCMAKE_INSTALL_PREFIX=/usr/local -DBUILD_TESTING=OFF \
@@ -81,7 +80,7 @@ RUN cd /tmp/qm-dsp \
      dsp/transforms/FFT.cpp dsp/tempotracking/TempoTrackV2.cpp maths/MathUtilities.cpp \
      kiss_fft.o kiss_fftr.o -o /usr/local/bin/qm-beats
 
-# The image production runs, since keydetect links its Debian libraries
+# Same Debian release as the build stages, whose libraries keydetect links
 FROM node:24.22.2-trixie-slim AS runtime
 COPY --from=tools /out/bin/ /usr/local/bin/
 COPY --from=keybuild /usr/local/bin/keydetect /usr/local/bin/keydetect

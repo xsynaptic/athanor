@@ -5,9 +5,8 @@ use std::process::{Command, Stdio};
 
 use crate::workspace_root;
 
-const SEED_RELEASES: &str = "../etherloom/seed/releases";
 const LOCAL_FIXTURES: &str = "fixtures/local";
-// Gitignored with the excerpts: name, archive, member, start (m:ss), seconds, tab-separated
+// Gitignored with the excerpts: name, archive (relative to the repo root), member, start (m:ss), seconds, tab-separated
 const INDEX: &str = "index.tsv";
 
 struct Excerpt<'a> {
@@ -42,7 +41,6 @@ fn try_cut() -> Result<usize, Box<dyn Error>> {
             index_path.display()
         )
     })?;
-    let seed = root.join(SEED_RELEASES);
     let work = root.join("target/local-fixtures");
     fs::create_dir_all(&work)?;
 
@@ -61,7 +59,7 @@ fn try_cut() -> Result<usize, Box<dyn Error>> {
             .and_then(|extension| extension.to_str())
             .ok_or_else(|| format!("{}: member has no extension", excerpt.name))?;
         let source = work.join(format!("source.{extension}"));
-        extract(&seed.join(excerpt.archive), excerpt.member, &source)?;
+        extract(&root.join(excerpt.archive), excerpt.member, &source)?;
         // A half-written excerpt would be skipped as present on the next run
         if let Err(error) = cut_excerpt(&excerpt, extension, &source, &output) {
             if output.exists() {

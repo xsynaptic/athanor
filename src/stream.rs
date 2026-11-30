@@ -110,7 +110,7 @@ pub(crate) fn make(
     })
 }
 
-// A player trusts the edit list to cut the delay and padding, so one that disagrees with our own count fails the ingest
+// A player trusts the edit list to cut the delay and padding, so one that disagrees with our own count fails the derive
 fn check_edit_list(container: &mp4::Facts, rate: u32, delay: u32, valid: u64) -> io::Result<()> {
     let [edit] = container.edit_list.as_slice() else {
         return Err(io::Error::other(format!(
@@ -137,7 +137,7 @@ struct Encoded {
     valid_frames: u64,
 }
 
-// The resampled frames are counted on a branch beside the encoder, so the edit list is checked against a figure the muxer did not write
+// Resampled frames are counted beside the encoder, so the edit list is checked against a figure the muxer did not write
 fn encode(
     base: &Path,
     output: &Path,

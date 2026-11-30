@@ -11,7 +11,7 @@ const ENERGY_OFFSET: f64 = 0.691;
 const GATING_BLOCKS: u64 = 4;
 const SHORT_TERM_BLOCKS: usize = 30;
 
-// The crate's layout, so merged histograms gate as the crate gates one
+// ebur128's own layout, so merged histograms gate as it gates one
 #[derive(Clone)]
 pub(crate) struct Histogram {
     counts: Box<[u64; BINS]>,
@@ -42,7 +42,7 @@ impl Serialize for Histogram {
     }
 }
 
-// Stored histograms come back from etherloom, so a layout other than the crate's is refused rather than rebinned
+// Callers store histograms and pass them back, so a layout other than ebur128's is refused rather than rebinned
 impl<'de> Deserialize<'de> for Histogram {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let sparse = SparseHistogram::deserialize(deserializer)?;
@@ -89,7 +89,7 @@ fn bin_center(bin: usize) -> f64 {
     to_energy(LOWEST_LUFS + (bin as f64 + 0.5) * BIN_LU)
 }
 
-// The highest bin whose floor the energy reaches, as the crate's binary search finds it
+// The highest bin whose floor the energy reaches, as ebur128's binary search finds it
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -194,8 +194,8 @@ impl Histogram {
     }
 }
 
-// Histogram mode bounds memory on an 8 h set; the crate keeps its histograms private, so blocks are read back at each boundary
-// Short-term blocks for LRA step every 100 ms, as ffmpeg's meter does, where the crate's own step every 1 s
+// Histogram mode bounds memory on an 8 h set; ebur128 keeps its histograms private, so blocks are read back at each boundary
+// Short-term blocks for LRA step every 100 ms, as ffmpeg's meter does, where ebur128's step every 1 s
 pub struct Meter {
     inner: EbuR128,
     channels: usize,

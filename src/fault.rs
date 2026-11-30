@@ -4,7 +4,7 @@ use std::io;
 
 use rustix::io::Errno;
 
-// The box's state, not the file's or the code's: a read the device failed, a child the kernel killed
+// The host's state, not the file's or the code's: a read the device failed, a child the kernel killed
 #[derive(Debug)]
 struct HostFault(String);
 
@@ -20,7 +20,7 @@ pub(crate) fn host(kind: io::ErrorKind, message: impl Into<String>) -> io::Error
     io::Error::new(kind, HostFault(message.into()))
 }
 
-// Exits 75, so etherloom retries it on another run rather than filing a bug
+// Exits 75, so the caller retries rather than filing a bug
 #[must_use]
 pub(crate) fn is_host(error: &io::Error) -> bool {
     if error

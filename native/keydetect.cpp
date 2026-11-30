@@ -1,6 +1,6 @@
 // keydetect: musical-key detection over a 16-bit PCM WAV through libkeyfinder
 // Usage: keydetect <file.wav>; prints {"tonic":"A","mode":"minor"}, or nothing for silence or empty audio
-// Exits non-zero only on a read or parse fault, which the leaf degrades to a null key
+// Exits non-zero on a read or parse fault, which the caller reports as an error rather than an absent key
 // Streams the data chunk through libkeyfinder's progressive chromagram, so memory stays flat however long the source
 #include <keyfinder/keyfinder.h>
 
@@ -68,7 +68,7 @@ bool readWavHeader(std::FILE* file, WavFormat& format) {
 
 }  // namespace
 
-// Baked at compile time from the pinned libkeyfinder tag in the worker Dockerfile, as the detector's provenance
+// The Dockerfile passes its pinned libkeyfinder tag, reported as the detector's provenance
 #ifndef KEYDETECT_VERSION
 #define KEYDETECT_VERSION "libkeyfinder unknown"
 #endif
@@ -128,7 +128,6 @@ int main(int argc, char** argv) {
       totalSamples += frames * format.channels;
     }
     std::fclose(file);
-    // Empty audio reads as no key
     if (totalSamples == 0) return 0;
     keyFinder.finalChromagram(workspace);
     key = keyFinder.keyOfChromagram(workspace);
@@ -139,7 +138,7 @@ int main(int argc, char** argv) {
   if (key == KeyFinder::SILENCE) return 0;
 
   // key_t walks (major, minor) pairs up in semitones from A, so value / 2 is the tonic and value % 2 the mode
-  // Sharps match the stored closed vocabulary (core keyTonic)
+  // Sharps only, so each tonic has one spelling
   static const char* const tonics[] = {"A",  "A#", "B", "C",  "C#", "D",
                                        "D#", "E",  "F", "F#", "G",  "G#"};
   std::printf("{\"tonic\":\"%s\",\"mode\":\"%s\"}\n",

@@ -1,4 +1,4 @@
-// Shared by `tests/children.rs` and the subprocess unit tests; built here rather than found, so a run of one target never uses a stale fake
+// Built here rather than found, so a run of one target never uses a stale fake
 
 use std::fs;
 use std::os::unix::fs::symlink;

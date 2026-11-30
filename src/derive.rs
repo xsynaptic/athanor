@@ -101,7 +101,7 @@ pub(crate) struct Loudness {
     pub(crate) true_peak_dbtp: Reading,
 }
 
-// etherloom passes the pixel size the FLAC picture block records, so no image parser runs here
+// The FLAC picture block records the pixel size; the caller passes it, so no image parser runs here
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Cover {
@@ -737,7 +737,7 @@ mod tests {
         Tags {
             date: Some(date.to_owned()),
             bpm: Some(bpm),
-            label: Some("Ektoplazm".to_owned()),
+            label: Some("Any Label".to_owned()),
             track_number: Some(3),
             track_total: Some(9),
             disc_number: Some(1),
@@ -815,8 +815,8 @@ mod tests {
     fn flac_carries_both_label_fields_and_both_total_pairs_and_no_reference_loudness() {
         let comments = vorbis_comments(&tags("2012", 128.0), &replaygain(), None).unwrap();
         for (key, value) in [
-            ("LABEL", "Ektoplazm"),
-            ("ORGANIZATION", "Ektoplazm"),
+            ("LABEL", "Any Label"),
+            ("ORGANIZATION", "Any Label"),
             ("TRACKTOTAL", "9"),
             ("TOTALTRACKS", "9"),
             ("DISCTOTAL", "2"),
@@ -859,12 +859,12 @@ mod tests {
     #[test]
     fn the_appended_id3_chunk_matches_lofty_s_byte_for_byte() {
         let title = Tags {
-            title: Some("Ektoplazm".to_owned()),
+            title: Some("Any Title".to_owned()),
             ..Tags::default()
         };
         let title_and_artist = Tags {
-            title: Some("Ektoplazm".to_owned()),
-            artist: Some("Ektoplazm".to_owned()),
+            title: Some("Any Title".to_owned()),
+            artist: Some("An Artist".to_owned()),
             ..Tags::default()
         };
         let cover = cover();

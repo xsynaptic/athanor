@@ -58,7 +58,7 @@ fn exit_code(output: &Output) -> Option<i32> {
     output.status.code()
 }
 
-// No manifest and no output under its final name, so etherloom finds nothing to upload
+// No manifest and no output under its final name, so the caller finds nothing to upload
 fn assert_nothing_committed(out: &Path) {
     assert!(!out.join(MANIFEST).exists());
     assert!(!out.join("base.flac").exists());
@@ -94,7 +94,7 @@ fn a_child_the_kernel_killed_or_a_full_disk_exits_75() {
     }
 }
 
-// etherloom cancels by signalling the tool's process group, so ffmpeg takes the SIGTERM too
+// Callers cancel by signalling the tool's process group, so ffmpeg takes the SIGTERM too
 #[expect(
     clippy::disallowed_methods,
     reason = "kill has no std equivalent; the shell's builtin, since the toolbox has no kill binary, and without `--`, which dash's refuses"

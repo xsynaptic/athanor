@@ -31,7 +31,6 @@ pub fn wav_s16(signal: &Signal) -> Result<Vec<u8>, Error> {
     wav::riff(&signal.quantize(16)?, wav::Header::Plain)
 }
 
-// The upstream review's file: 24-bit ALAC whose CAF description claims 16 bits
 pub fn caf_alac_s24_claiming_16(signal: &Signal) -> Result<Vec<u8>, Error> {
     let pcm = signal.quantize(24)?;
     let stream = alac::alac(&pcm, alac::Encoding::Verbatim)?;

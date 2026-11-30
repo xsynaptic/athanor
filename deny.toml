@@ -45,9 +45,9 @@ allow-wildcard-paths = true
 deny = [
     { crate = "ffmpeg-next", reason = "ffmpeg runs only as a subprocess fed clean PCM" },
     { crate = "ffmpeg-sys-next", reason = "ffmpeg runs only as a subprocess fed clean PCM" },
-    { crate = "reqwest", reason = "No network client; etherloom fetches and uploads" },
+    { crate = "reqwest", reason = "No network client; the caller fetches and uploads" },
     { crate = "tokio", reason = "Synchronous by design; no async runtime" },
-    { crate = "ureq", reason = "No network client; etherloom fetches and uploads" },
+    { crate = "ureq", reason = "No network client; the caller fetches and uploads" },
 ]
 
 # Keeps lossy decoders out of the binary

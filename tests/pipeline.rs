@@ -45,7 +45,7 @@ fn scratch(name: &str) -> PathBuf {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "The binary reads paths, so uploads, jobs and covers go to scratch files as etherloom writes them"
+    reason = "The binary reads paths, so uploads, jobs and covers go to scratch files as a caller writes them"
 )]
 fn write(directory: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     let path = directory.join(name);
@@ -71,7 +71,7 @@ fn assert_valid(contract: &str, instance: &Value) {
     assert!(errors.is_empty(), "{contract}: {errors:#?}");
 }
 
-// Every manifest the suite reads is checked against the schema etherloom validates with
+// Every manifest the suite reads is checked against the schema callers validate with
 fn run(contract: &str, args: &[&Path], out: &Path) -> Value {
     let output = cargo_bin_cmd!("athanor")
         .arg(contract)
@@ -213,8 +213,8 @@ fn pcm_sha256(path: &Path) -> String {
         .unwrap()
 }
 
-// A recipe or ffmpeg change moves these first; accept the new snapshot only when the move is intended, and a moved hash under an unchanged recipe means a revision is due
-// One table for arm64 and amd64: the base's ffmpeg runs without SIMD (`src/base.rs`), and FLAC and AIFF hold its PCM unchanged; the stream and MP3 differ per host
+// A moved hash under an unchanged recipe means a revision is due; accept a new snapshot only for an intended move
+// One table for arm64 and amd64, since the base's ffmpeg runs without SIMD; the stream and MP3 differ per host
 #[test]
 #[ignore = "needs the toolbox's pinned tools; cargo xtask test-full runs it"]
 fn bases_and_measure_files_keep_their_committed_bytes() {
@@ -578,8 +578,8 @@ fn tagged_job(ingest: &Value, cover: &Path) -> Value {
             "disc_total": 2,
             "date": "2012-05-01",
             "genre": "Psytrance",
-            "label": "Ektoplazm",
-            "catalog_number": "EKT001",
+            "label": "Fixture Label",
+            "catalog_number": "CAT001",
             "bpm": 145.5,
             "compilation": true,
             "isrc": "XX0000000001",

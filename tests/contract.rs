@@ -189,7 +189,7 @@ fn an_internal_error_exits_70_and_removes_a_stale_manifest() {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "The job and cover are the caller's inputs, written here as etherloom would"
+    reason = "The job and cover are the caller's inputs, written here as a caller would"
 )]
 fn derive_exits(name: &str, job: &Value, cover: Option<&[u8]>) -> i32 {
     let directory = scratch(name);
@@ -278,7 +278,7 @@ fn derive_caller_errors_exit_64() {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "The job is the caller's input, written here as etherloom would"
+    reason = "The job is the caller's input, written here as a caller would"
 )]
 #[test]
 fn derive_on_a_missing_base_exits_64() {
@@ -298,7 +298,7 @@ fn derive_on_a_missing_base_exits_64() {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "The manifest is the caller's input, written here as etherloom would"
+    reason = "The manifest is the caller's input, written here as a caller would"
 )]
 #[test]
 fn album_over_a_refused_ingest_manifest_exits_64() {

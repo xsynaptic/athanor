@@ -6,7 +6,7 @@ const RATE: u32 = 44_100;
 const MOMENTARY_HOP_FRAMES: usize = 44;
 const SHORT_TERM_HOP_FRAMES: usize = 441;
 const BLOCK_FRAMES: usize = 4410;
-// The histogram's integrated and the crate's must agree; anything looser hides a misread block
+// The histogram's integrated and ebur128's must agree; anything looser hides a misread block
 const SAME_READING: f64 = 1e-6;
 
 struct Run {

@@ -11,7 +11,7 @@ use crate::wav::{self, Header};
 
 const SECONDS: f64 = 10.5;
 const CLAIMED_SECONDS: f64 = 10.0 * 60.0 * 60.0;
-// Under a second, as the vault's unfinalized encodes fall short
+// Under a second, the shortfall real unfinalized encodes show
 const SHORT_TAIL_FRAMES: usize = 2_000;
 const STEREO_FREQUENCIES: [f64; 2] = [997.0, 1499.0];
 const PEAK_DBFS: f64 = -3.0;

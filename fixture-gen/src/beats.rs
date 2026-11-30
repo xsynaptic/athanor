@@ -4,7 +4,7 @@ use crate::signal::{Signal, seconds_to_frames};
 
 const SECONDS: f64 = 180.0;
 
-// Curator BPMs are whole numbers, so these measure resolution off the integer grid and whether drift shows
+// Mostly fractional tempos, so the tests read resolution off the integer grid and whether drift shows
 #[derive(Clone, Debug)]
 pub struct BeatPattern {
     pub name: String,

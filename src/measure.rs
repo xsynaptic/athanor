@@ -27,7 +27,7 @@ use musical::{Bpm, Key};
 const FPCALC: &str = "fpcalc";
 const NEAR_SILENT_DBFS: f64 = -60.0;
 const CLIP_RUN: u32 = 3;
-// Audibility follows density; an estimate until the deferred listening test
+// Audibility follows density; an estimate, not yet checked by ear
 const CLIP_RUNS_PER_MINUTE: f64 = 10.0;
 const LONGEST_COUNTED_RUN: u32 = 64;
 
@@ -39,7 +39,7 @@ pub(crate) fn true_peak_chain(rate: u32) -> String {
     )
 }
 
-// astats logs its summary at info level and silence as `-inf`; etherloom takes the ReplayGain peak and headroom from this, so a missing line is an error
+// astats logs silence as `-inf`, so a missing line is an error, never an absent reading
 pub(crate) fn true_peak_reading(log: &str) -> io::Result<Reading> {
     let Some(printed) = log
         .lines()

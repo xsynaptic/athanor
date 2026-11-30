@@ -9,7 +9,7 @@ use proptest::test_runner::{Config, RngSeed};
 
 // Container and codec headers sit in the first bytes of every fixture format but MP4, whose `moov` the flips reach
 const HEADER_BYTES: usize = 128;
-// 3.8 s in the step grade's debug build: about 1 s to build the fixtures, then 22 ms a case
+// 3.8 s in a debug build: about 1 s to build the fixtures, then 22 ms a case
 const CASES: u32 = 128;
 
 static FIXTURES: LazyLock<Vec<Fixture>> = LazyLock::new(|| {
@@ -49,7 +49,7 @@ fn mutation() -> impl Strategy<Value = Mutation> {
 }
 
 proptest! {
-    // Seeded, so the step grade turns red on a change here and never on a lucky draw
+    // Seeded, so a failure follows a change here and never a lucky draw
     #![proptest_config(Config {
         cases: CASES,
         failure_persistence: None,
