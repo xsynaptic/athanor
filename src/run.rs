@@ -13,10 +13,10 @@ use tracing_subscriber::util::SubscriberInitExt;
 use crate::base::Base;
 use crate::fault::Class;
 use crate::manifest::{self, IngestPolicy, Manifest};
-use crate::measure::Measurements;
+use crate::measure::{Analysis, Measurements};
 use crate::probe::{Report, Verdict};
 use crate::progress::{self, Stage};
-use crate::{album, base, caller, cancel, commit, derive, fault, measure, policy, probe};
+use crate::{album, base, caller, cancel, commit, derive, fault, measure, policy, probe, recipe};
 
 const MANIFEST: &str = "manifest.json";
 
@@ -37,7 +37,9 @@ struct Cli {
 enum Command {
     #[command(flatten)]
     Work(Work),
-    /// Print the JSON Schema of each manifest, the derive job and the progress events
+    /// Print the recipe this build would report on each output, the stream's by bitrate
+    Recipes,
+    /// Print the JSON Schema of each manifest, the derive job, the progress events and the recipes
     Schema,
 }
 
@@ -51,6 +53,9 @@ enum Work {
     },
     Ingest {
         path: PathBuf,
+        /// What to run beside loudness and clipping, each once; none by default
+        #[arg(long, value_enum, value_delimiter = ',')]
+        analyses: Vec<Analysis>,
         #[arg(long)]
         out: PathBuf,
     },
@@ -112,7 +117,8 @@ pub fn run() -> ExitCode {
     };
     let work = match cli.command {
         Command::Work(work) => work,
-        Command::Schema => return schema(),
+        Command::Recipes => return print_document(recipe::current()),
+        Command::Schema => return print_document(Ok(manifest::schemas())),
     };
     if let Err(error) = cancel::install() {
         return failed(&error);
@@ -149,12 +155,12 @@ fn usage(error: &clap::Error) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn schema() -> ExitCode {
-    let printed = serde_json::to_vec_pretty(&manifest::schemas())
-        .map_err(io::Error::from)
-        .and_then(|mut document| {
-            document.push(b'\n');
-            progress::print(&document)
+fn print_document<Document: Serialize>(document: io::Result<Document>) -> ExitCode {
+    let printed = document
+        .and_then(|document| Ok(serde_json::to_vec_pretty(&document)?))
+        .and_then(|mut text| {
+            text.push(b'\n');
+            progress::print(&text)
         });
     match printed {
         Ok(()) => ExitCode::SUCCESS,
@@ -209,7 +215,11 @@ fn execute(work: &Work) -> io::Result<Finished> {
                 }
             }
         }
-        Work::Ingest { path, out } => ingest(path, out),
+        Work::Ingest {
+            path,
+            analyses,
+            out,
+        } => ingest(path, analyses, out),
         Work::Album { manifests, .. } => {
             let album = progress::stage(Stage::Album, || {
                 let tracks = manifests
@@ -221,16 +231,19 @@ fn execute(work: &Work) -> io::Result<Finished> {
             Finished::of(manifest::Album { album }, false)
         }
         Work::Derive { base, job, out } => {
-            let policy = policy::DEFAULT.derive;
-            let derived = progress::stage(Stage::Derive, || {
-                derive::derive(base, &caller::read_json(job)?, out, &policy)
+            let (policy, derived) = progress::stage(Stage::Derive, || {
+                let job: derive::Job = caller::read_json(job)?;
+                let policy = job.policy(&policy::DEFAULT.derive)?;
+                let derived = derive::derive(base, &job, out, &policy)?;
+                Ok((policy, derived))
             })?;
             Finished::of(manifest::Derive { policy, derived }, false)
         }
     }
 }
 
-fn ingest(path: &Path, out: &Path) -> io::Result<Finished> {
+fn ingest(path: &Path, analyses: &[Analysis], out: &Path) -> io::Result<Finished> {
+    let wanted = measure::selection(analyses)?;
     let policy = policy::DEFAULT;
     let ingest_policy = IngestPolicy::of(&policy);
     let probed = progress::stage(Stage::Probe, || probe::probe(path, &policy))?;
@@ -254,7 +267,7 @@ fn ingest(path: &Path, out: &Path) -> io::Result<Finished> {
     warnings.extend(base_warnings);
     let base_path = out.join(base::FILE);
     let measured = progress::stage(Stage::Measure, || {
-        measure::measure(&base_path, out, &policy)
+        measure::measure(&base_path, out, &wanted, &policy)
     });
     let (measurements, measure_warnings) = measured?;
     warnings.extend(measure_warnings);

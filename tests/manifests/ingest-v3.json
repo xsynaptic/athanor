@@ -1,0 +1,193 @@
+{
+  "schema_version": 3,
+  "tool": {
+    "name": "athanor",
+    "version": "0.3.3"
+  },
+  "outcome": "accepted",
+  "policy": {
+    "base": {
+      "revision": 1,
+      "sample_rate": 44100,
+      "bits": 16,
+      "soxr_precision": 28,
+      "soxr_cutoff": 0.95,
+      "dither": "triangular",
+      "flac_compression_level": 5,
+      "headroom_db": 0.1
+    },
+    "waveform": {
+      "revision": 1,
+      "format_version": 2,
+      "mode": "overall",
+      "band_edges_hz": [
+        200,
+        2000
+      ],
+      "crossover_order": "4th"
+    },
+    "fingerprint": {
+      "revision": 1,
+      "algorithm": 2,
+      "length_seconds": 120
+    },
+    "decode_budget": {
+      "grace_cpu_seconds": 30.0,
+      "floor_realtime": 10.0,
+      "ceiling_cpu_seconds": 600.0
+    },
+    "analyzers": {
+      "max_seconds": 1800.0,
+      "bpm_fold_low": 80.0
+    }
+  },
+  "warnings": [],
+  "original_redundant": true,
+  "probe": {
+    "bytes": 1852244,
+    "marker": "RIFF",
+    "unopened": null,
+    "container": "wave",
+    "codec": "pcm_s16le",
+    "sample_rate": 44100,
+    "channels": 2,
+    "bits_per_sample": 16,
+    "sample_format": "int",
+    "claimed_frames": 463050,
+    "decoded_frames": 463050,
+    "md5": "not_applicable",
+    "pcm_sha256": "13d2a1e2d78b614cda2ea19a6cde25a599a88438fdb2d3384dad2455c1d61da8",
+    "stopped_by": null,
+    "trailing_bytes": null,
+    "peak_dbfs": {
+      "state": "value",
+      "value": -2.9999878172428627
+    },
+    "decode_seconds": 0.010448958,
+    "decode_cpu_seconds": 0.008937458999999998
+  },
+  "base": {
+    "file": {
+      "name": "base.flac",
+      "bytes": 370371,
+      "sha256": "b48d284d440c5c9ab36b96c65c23afa916174c3131605233122720be398ce910"
+    },
+    "recipe": "077fa51e",
+    "passthrough": true,
+    "filter": null,
+    "resampled": null,
+    "gain_db": null,
+    "seconds": 0.073883334
+  },
+  "measurements": {
+    "pcm_sha256": "13d2a1e2d78b614cda2ea19a6cde25a599a88438fdb2d3384dad2455c1d61da8",
+    "loudness": {
+      "analyzer": "ebur128 0.1.11",
+      "integrated_lufs": {
+        "state": "value",
+        "value": -2.2499999999999996
+      },
+      "range_lu": {
+        "state": "value",
+        "value": 0.0
+      },
+      "sample_peak_dbfs": {
+        "state": "value",
+        "value": -2.9999878172428627
+      },
+      "true_peak_dbtp": {
+        "state": "value",
+        "value": -2.982285
+      },
+      "true_peak_analyzer": "ffmpeg version n9.0.2-17-g2a571b6068-20260930, soxr 8x",
+      "gating_histogram": {
+        "lowest_lufs": -70.0,
+        "bin_lu": 0.1,
+        "bins": [
+          [
+            677,
+            102
+          ]
+        ]
+      },
+      "short_term_histogram": {
+        "lowest_lufs": -70.0,
+        "bin_lu": 0.1,
+        "bins": [
+          [
+            677,
+            76
+          ]
+        ]
+      }
+    },
+    "clipping": {
+      "run_threshold": 3,
+      "runs": 0,
+      "runs_per_minute": 0.0,
+      "clipped_samples": 0,
+      "run_lengths": {}
+    },
+    "waveform": {
+      "file": {
+        "name": "waveform.wavedata",
+        "bytes": 6827,
+        "sha256": "feeaa20d861f626767a0926d54cec70e38e04663780d8d4401db1a5e4d5bc3b3"
+      },
+      "recipe": "f2510de4",
+      "analyzer": "ffmpeg version n9.0.2-17-g2a571b6068-20260930",
+      "format_version": 2,
+      "sample_rate": 44100,
+      "pair_count": 1809,
+      "mode": "overall",
+      "rms_range": [
+        229,
+        230
+      ],
+      "bands": {
+        "medians": [
+          1,
+          224,
+          165
+        ]
+      },
+      "overview": "5eXl5ebl5eXl5eXl5eXm5ebl5eXl5eXl5eXl5uXl5eXl5eXl5eXl5eXl5ebl5eXl5eXl5eXl5uXm5eXl5eXl5eXl5ebl5eXl5eXl5eXl5ebl5eXl5eXl5eXl5eXl5ebl5eXl5eXl5eXl5ebl5eXl5eXl5eXl5uXm5eXl5eXl5eXl5uXl5eXl5eXl5eXl5eXl5eXm5eXl5eXl5eXl5ebl5eXl5eXl5eXl5ebl5eXl5eXl5eXl5uXm5eXl5eXl5eXl5uXl5eXl5eXl5eXl5eXl5eXm5eXl5eXl5eXl5uXl5eXl5eXl5eXl5ebl5eXl5eXl5eXm5eXl5eXl5eXl5eXl5eXl5ebl5eXl5eXl5eXl5eXm5eXl5eXl5eXl5uXl5eXl5eXl5eXl5ebl5eXl5eXl5eXl5eXl5eXl5uXl5eXl5eXl5ebl5eXl5eXl5eXm5eXm5eXl5eXl5eXl5uXl5eXl5eXl5eXl5eXl5eXm5eXl5eXl5eXl5uXl5eXl5eXl5eXl5ebl5eXl5eXl5eXm5ebl5Q=="
+    },
+    "fingerprint": {
+      "state": "value",
+      "recipe": "f789992f",
+      "analyzer": "fpcalc version 1.6.2 (FFmpeg Lavc62.11.100 Lavf62.3.100 SwR6.1.100)",
+      "algorithm": 2,
+      "fingerprint": "AQAAP8kSLUliDQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "duration_seconds": 10.5
+    },
+    "bpm": {
+      "state": "value",
+      "analyzer": "qm-dsp 4d2a4a4e0c2dd0ddf07bf9d2a224ded912712714 TempoTrackV2",
+      "bpm": 148.187,
+      "detected_bpm": 148.187,
+      "fold_range_bpm": [
+        80.0,
+        160.0
+      ],
+      "beats": 27,
+      "stability": {
+        "window_spread_bpm": 0.265,
+        "drift_bpm": -0.407,
+        "inlier_share": 1.0
+      }
+    },
+    "key": {
+      "state": "value",
+      "analyzer": "libkeyfinder 2.2.8",
+      "tonic": "B",
+      "mode": "major"
+    },
+    "seconds": {
+      "decode_loudness_waveform": 0.093811125,
+      "fingerprint": 0.026412333,
+      "bpm_key": 0.055874625,
+      "total": 0.105798791
+    }
+  }
+}

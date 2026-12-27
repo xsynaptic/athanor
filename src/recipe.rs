@@ -1,11 +1,13 @@
+use std::collections::BTreeMap;
 use std::io;
 
+use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::output::hex;
-use crate::policy::Recipe;
+use crate::policy::{self, Recipe, STREAM_BITRATES_KBPS};
 
 const RECIPE_HEX: usize = 8;
 
@@ -13,6 +15,36 @@ const RECIPE_HEX: usize = 8;
 struct Inputs<'settings, Settings> {
     name: &'static str,
     settings: &'settings Settings,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct Recipes {
+    base: String,
+    waveform: String,
+    fingerprint: String,
+    flac: String,
+    aiff: String,
+    mp3: String,
+    stream: BTreeMap<u32, String>,
+}
+
+pub(crate) fn current() -> io::Result<Recipes> {
+    let compiled = policy::DEFAULT;
+    let mut stream = BTreeMap::new();
+    for bitrate in STREAM_BITRATES_KBPS {
+        if let Some(settings) = policy::stream(bitrate) {
+            stream.insert(bitrate, of(&settings)?);
+        }
+    }
+    Ok(Recipes {
+        base: of(&compiled.base)?,
+        waveform: of(&compiled.waveform)?,
+        fingerprint: of(&compiled.fingerprint)?,
+        flac: of(&compiled.derive.flac)?,
+        aiff: of(&compiled.derive.aiff)?,
+        mp3: of(&compiled.derive.mp3)?,
+        stream,
+    })
 }
 
 // Keys sorted by hand, since a dependency enabling serde_json's `preserve_order` would otherwise move every recipe

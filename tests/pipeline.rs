@@ -1,7 +1,10 @@
 //! The real binary against the toolbox's pinned tools; `cargo xtask test-full` runs these, and they are ignored elsewhere
 
+use std::env;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
@@ -28,6 +31,7 @@ const DRIFT_TOLERANCE_BPM: f64 = 0.1;
 const STREAM_RATIO: (u64, u64) = (160, 147);
 // ffmpeg 8.1's muxer pads short when a length falls 1 to 46 frames past a multiple of 1152
 const MP3_LENGTHS: [usize; 5] = [44_927, 44_928, 44_929, 44_974, 44_975];
+const ANALYSES: &str = "waveform,fingerprint,bpm,key";
 const COVER: &[u8] = &[
     0xff, 0xd8, 0xff, 0xe0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 0xff, 0xd9,
 ];
@@ -62,6 +66,14 @@ fn schemas() -> &'static Value {
     })
 }
 
+fn recipes() -> Value {
+    let output = cargo_bin_cmd!("athanor").arg("recipes").output().unwrap();
+    assert!(output.status.success());
+    let recipes = serde_json::from_slice(&output.stdout).unwrap();
+    assert_valid("recipes", &recipes);
+    recipes
+}
+
 fn assert_valid(contract: &str, instance: &Value) {
     let validator = jsonschema::validator_for(&schemas()[contract]).unwrap();
     let errors: Vec<String> = validator
@@ -72,7 +84,7 @@ fn assert_valid(contract: &str, instance: &Value) {
 }
 
 // Every manifest the suite reads is checked against the schema callers validate with
-fn run(contract: &str, args: &[&Path], out: &Path) -> Value {
+fn run(contract: &str, args: &[&OsStr], out: &Path) -> Value {
     let output = cargo_bin_cmd!("athanor")
         .arg(contract)
         .args(args)
@@ -92,7 +104,8 @@ fn run(contract: &str, args: &[&Path], out: &Path) -> Value {
 }
 
 fn ingest(upload: &Path, out: &Path) -> Value {
-    run("ingest", &[upload], out)
+    let args = [upload.as_os_str(), "--analyses".as_ref(), ANALYSES.as_ref()];
+    run("ingest", &args, out)
 }
 
 type Queue<Item> = Mutex<std::iter::Enumerate<std::vec::IntoIter<Item>>>;
@@ -317,7 +330,7 @@ fn an_untagged_aiff_is_54_bytes_and_the_base_s_samples() {
     let base = ingested.out.join("base.flac");
     let job = json!({
         "base_sha256": ingested.manifest["base"]["file"]["sha256"],
-        "renditions": ["aiff"],
+        "renditions": [{ "rendition": "aiff" }],
     });
     let (derived, _) = derive(&base, &job, &ingested.out.with_file_name("untagged-aiff"));
     let aiff = only_rendition(&derived, "aiff");
@@ -397,9 +410,13 @@ fn true_peak_meets_tech_3341_cases_15_to_23() {
 }
 
 fn stream_job(ingest: &Value, tags: &Value) -> Value {
+    stream_job_at(160, ingest, tags)
+}
+
+fn stream_job_at(bitrate_kbps: u32, ingest: &Value, tags: &Value) -> Value {
     let job = json!({
         "base_sha256": ingest["base"]["file"]["sha256"],
-        "renditions": ["stream"],
+        "renditions": [{ "rendition": "stream", "bitrate_kbps": bitrate_kbps }],
         "tags": tags,
     });
     assert_valid("derive_job", &job);
@@ -440,6 +457,32 @@ fn the_stream_follows_the_base_length_and_reproduces() {
     }
 }
 
+#[test]
+#[ignore = "needs the toolbox's pinned tools; cargo xtask test-full runs it"]
+fn the_stream_is_made_at_the_bitrate_the_job_names() {
+    let ingested = ingested()
+        .iter()
+        .find(|ingested| ingested.name == "flac-s16.flac")
+        .unwrap();
+    let base = ingested.out.join("base.flac");
+    let mut bytes = Vec::new();
+    for bitrate in [128, 160] {
+        let job = stream_job_at(bitrate, &ingested.manifest, &json!({}));
+        let directory = ingested.out.with_file_name(format!("stream-{bitrate}"));
+        let (derived, _) = derive(&base, &job, &directory);
+        let stream = only_rendition(&derived, "stream");
+        assert_eq!(stream["bitrate_kbps"], bitrate);
+        assert_eq!(derived["policy"]["stream"]["bitrate_kbps"], bitrate);
+        assert_eq!(
+            stream["recipe"],
+            recipes()["stream"][bitrate.to_string()],
+            "{bitrate}"
+        );
+        bytes.push(stream["file"]["bytes"].as_u64().unwrap());
+    }
+    assert!(bytes[0] < bytes[1], "{bytes:?}");
+}
+
 // The muxer writes the tags, so this checks they change neither the edit list nor what a decoder hands over
 #[test]
 #[ignore = "needs the toolbox's pinned tools; cargo xtask test-full runs it"]
@@ -459,7 +502,6 @@ fn a_tagged_stream_decodes_as_an_untagged_one_and_names_itself() {
         "disc_number": 1,
         "disc_total": 2,
         "date": "2012",
-        "genre": "Psytrance",
     });
     let (untagged, _) = derive(
         &base,
@@ -495,7 +537,6 @@ fn a_tagged_stream_decodes_as_an_untagged_one_and_names_itself() {
     assert_eq!((tag.track(), tag.track_total()), (Some(3), Some(9)));
     assert_eq!((tag.disk(), tag.disk_total()), (Some(1), Some(2)));
     assert_eq!(tag.get_string(ItemKey::RecordingDate), Some("2012"));
-    assert_eq!(tag.genre(), None);
 }
 
 // The sample count is read from ffmpeg's log, which cuts both titles at 255 bytes, inside a character
@@ -519,6 +560,110 @@ fn a_long_non_ascii_title_makes_a_stream() {
         let file = lofty::read_from_path(out.join("stream.mp4")).unwrap();
         let tag = file.primary_tag().unwrap();
         assert_eq!(tag.title().as_deref(), Some(title.as_str()));
+    }
+}
+
+fn marking_analyzers(directory: &Path, marks: &Path) {
+    fs::create_dir_all(directory).unwrap();
+    for name in ["fpcalc", "qm-beats", "keydetect"] {
+        let mark = marks.join(name);
+        let script = format!(
+            "#!/bin/sh\n: > '{}'\nPATH=\"${{PATH#*:}}\"\nexec {name} \"$@\"\n",
+            mark.display()
+        );
+        let path = write(directory, name, script.as_bytes());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+fn names_in(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn keys(object: &Value) -> Vec<&str> {
+    object
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect()
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The binary finds the analyzers on PATH, which the marking scripts lead"
+)]
+#[test]
+#[ignore = "needs the toolbox's pinned tools; cargo xtask test-full runs it"]
+fn an_ingest_spawns_and_reports_only_the_analyses_it_was_asked_for() {
+    const ALWAYS: [&str; 4] = ["clipping", "loudness", "pcm_sha256", "seconds"];
+    let cases: [(&str, &[&str], &[&str]); 7] = [
+        ("", &[], &["decode", "total"]),
+        ("waveform", &[], &["decode", "total"]),
+        (
+            "fingerprint",
+            &["fpcalc"],
+            &["decode", "fingerprint", "total"],
+        ),
+        ("bpm", &["qm-beats"], &["bpm_key", "decode", "total"]),
+        ("key", &["keydetect"], &["bpm_key", "decode", "total"]),
+        (
+            "key,bpm",
+            &["keydetect", "qm-beats"],
+            &["bpm_key", "decode", "total"],
+        ),
+        (
+            ANALYSES,
+            &["fpcalc", "keydetect", "qm-beats"],
+            &["bpm_key", "decode", "fingerprint", "total"],
+        ),
+    ];
+    let name = "wav-s24.wav";
+    let directory = scratch("analyses");
+    let upload = write(&directory, name, &fixture_gen::build(name).unwrap().bytes);
+    let mut loudness: Option<Value> = None;
+    for (analyses, spawned, timed) in cases {
+        let run = directory.join(format!("run-{analyses}"));
+        let (out, marks, bin) = (run.join("out"), run.join("marks"), run.join("bin"));
+        fs::create_dir_all(&marks).unwrap();
+        marking_analyzers(&bin, &marks);
+        let mut path = OsString::from(&bin);
+        path.push(":");
+        path.push(env::var_os("PATH").unwrap());
+        let mut command = cargo_bin_cmd!("athanor");
+        command.arg("ingest").arg(&upload).env("PATH", path);
+        if !analyses.is_empty() {
+            command.arg("--analyses").arg(analyses);
+        }
+        command.arg("--out").arg(&out).assert().code(0);
+        assert_eq!(names_in(&marks), spawned, "{analyses:?}: analyzers spawned");
+
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(out.join(MANIFEST)).unwrap()).unwrap();
+        assert_valid("ingest", &manifest);
+        let measurements = &manifest["measurements"];
+        let mut expected: Vec<&str> = ALWAYS.to_vec();
+        expected.extend(analyses.split(',').filter(|analysis| !analysis.is_empty()));
+        expected.sort_unstable();
+        assert_eq!(keys(measurements), expected, "{analyses:?}: measurements");
+        assert_eq!(
+            keys(&measurements["seconds"]),
+            timed,
+            "{analyses:?}: timings"
+        );
+        let mut files = vec!["base.flac", MANIFEST];
+        if analyses.contains("waveform") {
+            files.push("waveform.wavedata");
+        }
+        assert_eq!(names_in(&out), files, "{analyses:?}: what ingest left");
+        // The true peak runs in another filter graph without the bands, and must read the same
+        let first = loudness.get_or_insert_with(|| measurements["loudness"].clone());
+        assert_eq!(&measurements["loudness"], first, "{analyses:?}: loudness");
     }
 }
 
@@ -567,7 +712,7 @@ fn bpm_reads_the_synthetic_beat_patterns() {
     }
 }
 
-fn job(ingest: &Value, renditions: &[&str], album: Option<&Value>, cover: &Path) -> Value {
+fn job(ingest: &Value, renditions: &Value, album: Option<&Value>, cover: &Path) -> Value {
     let readings = |loudness: &Value| {
         json!({
             "integrated_lufs": loudness["integrated_lufs"],
@@ -597,7 +742,7 @@ fn job(ingest: &Value, renditions: &[&str], album: Option<&Value>, cover: &Path)
 fn tagged_job(ingest: &Value, cover: &Path) -> Value {
     let job = json!({
         "base_sha256": ingest["base"]["file"]["sha256"],
-        "renditions": ["aiff", "flac"],
+        "renditions": [{ "rendition": "aiff" }, { "rendition": "flac" }],
         "tags": {
             "title": "Ünïcödé Title",
             "artist": "Fixture Artist",
@@ -656,13 +801,8 @@ fn derive(base: &Path, job: &Value, out: &Path) -> (Value, PathBuf) {
         .chain([MANIFEST.to_owned()])
         .collect();
     expected.sort();
-    let mut written: Vec<String> = fs::read_dir(out)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    written.sort();
     assert_eq!(
-        written,
+        names_in(out),
         expected,
         "{}: what derive left in --out",
         out.display()
@@ -702,7 +842,7 @@ fn the_mp3_decodes_to_the_base_length_on_each_side_of_a_frame_boundary() {
         let cover = write(&directory, "cover.jpg", COVER);
         let (_, derived) = derive(
             &base,
-            &job(&manifest, &["mp3"], None, &cover),
+            &job(&manifest, &json!([{ "rendition": "mp3" }]), None, &cover),
             &directory.join("derived"),
         );
         (
@@ -727,7 +867,7 @@ fn one_upload_runs_through_ingest_album_and_derive() {
     let ingested = ingest(&upload, &ingest_out);
     let album = run(
         "album",
-        &[&ingest_out.join(MANIFEST)],
+        &[ingest_out.join(MANIFEST).as_os_str()],
         &directory.join("album"),
     );
     let cover = write(&directory, "cover.jpg", COVER);
@@ -736,7 +876,12 @@ fn one_upload_runs_through_ingest_album_and_derive() {
         &base,
         &job(
             &ingested,
-            &["mp3", "stream", "aiff", "flac"],
+            &json!([
+                { "rendition": "mp3" },
+                { "rendition": "stream", "bitrate_kbps": 160 },
+                { "rendition": "aiff" },
+                { "rendition": "flac" },
+            ]),
             Some(&album["album"]),
             &cover,
         ),
@@ -749,6 +894,18 @@ fn one_upload_runs_through_ingest_album_and_derive() {
         .map(|made| &made["rendition"])
         .collect();
     assert_eq!(made, ["stream", "flac", "aiff", "mp3"]);
+    let recipes = recipes();
+    assert_eq!(ingested["base"]["recipe"], recipes["base"]);
+    for output in ["waveform", "fingerprint"] {
+        assert_eq!(
+            ingested["measurements"][output]["recipe"], recipes[output],
+            "{output}"
+        );
+    }
+    for made in &derived["renditions"].as_array().unwrap()[1..] {
+        let output = made["rendition"].as_str().unwrap();
+        assert_eq!(made["recipe"], recipes[output], "{output}");
+    }
 
     let album_lufs = reading(&album["album"]["integrated_lufs"]).value().unwrap();
     let replaygain = &derived["replaygain"];

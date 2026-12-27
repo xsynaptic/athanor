@@ -11,9 +11,10 @@ use crate::policy::{
 };
 use crate::probe::Report;
 use crate::progress::Event;
+use crate::recipe::Recipes;
 
 // Bumped on any change a consumer's parser would notice; the snapshot test shows each one
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 
 #[derive(Serialize, JsonSchema)]
 struct Tool {
@@ -122,6 +123,7 @@ pub(crate) struct Schemas {
     derive: Schema,
     derive_job: Schema,
     progress_event: Schema,
+    recipes: Schema,
 }
 
 pub(crate) fn schemas() -> Schemas {
@@ -132,5 +134,6 @@ pub(crate) fn schemas() -> Schemas {
         derive: schema_for!(Manifest<Derive>),
         derive_job: schema_for!(Job),
         progress_event: schema_for!(Event),
+        recipes: schema_for!(Recipes),
     }
 }

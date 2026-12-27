@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::fmt::Display;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -25,7 +26,7 @@ use crate::fault;
 use crate::ffmpeg::{FFMPEG, Log, Pcm, RawInput, Simd};
 use crate::measure::loudness::Reading;
 use crate::output::{self, OutputFile};
-use crate::policy::DerivePolicy;
+use crate::policy::{self, DerivePolicy, STREAM_BITRATES_KBPS, StreamPolicy};
 use crate::progress::{self, Stage};
 use crate::recipe;
 use crate::stream::{self, Stream};
@@ -41,7 +42,7 @@ pub(crate) struct Job {
     // As the ingest manifest reports it, so a wrong or damaged object never becomes a rendition
     pub(crate) base_sha256: String,
     #[schemars(length(min = 1), extend("uniqueItems" = true))]
-    pub(crate) renditions: Vec<Rendition>,
+    pub(crate) renditions: Vec<Request>,
     #[serde(default)]
     pub(crate) tags: Tags,
     pub(crate) track_loudness: Option<Loudness>,
@@ -49,10 +50,51 @@ pub(crate) struct Job {
     pub(crate) cover: Option<Cover>,
 }
 
+impl Job {
+    pub(crate) fn policy(&self, compiled: &DerivePolicy) -> io::Result<DerivePolicy> {
+        let mut policy = *compiled;
+        for request in &self.renditions {
+            let Request::Stream { bitrate_kbps } = request else {
+                continue;
+            };
+            let Some(stream) = policy::stream(*bitrate_kbps) else {
+                return Err(fault::caller(format!(
+                    "stream bitrate_kbps {bitrate_kbps} is not one of {STREAM_BITRATES_KBPS:?}"
+                )));
+            };
+            policy.stream = Some(stream);
+        }
+        Ok(policy)
+    }
+}
+
+// Braces on every variant, because serde lets unknown fields through on a unit variant
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[serde(tag = "rendition", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Request {
+    Stream {
+        #[schemars(extend("enum" = STREAM_BITRATES_KBPS))]
+        bitrate_kbps: u32,
+    },
+    Flac {},
+    Aiff {},
+    Mp3 {},
+}
+
+impl Request {
+    fn rendition(self) -> Rendition {
+        match self {
+            Self::Stream { .. } => Rendition::Stream,
+            Self::Flac {} => Rendition::Flac,
+            Self::Aiff {} => Rendition::Aiff,
+            Self::Mp3 {} => Rendition::Mp3,
+        }
+    }
+}
+
 // Declared in the order the manifest lists what was made
-#[derive(Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Rendition {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rendition {
     Stream,
     Flac,
     Aiff,
@@ -66,6 +108,15 @@ impl Rendition {
             Self::Flac => "download.flac",
             Self::Aiff => "download.aiff",
             Self::Mp3 => "download.mp3",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Stream => "stream",
+            Self::Flac => "flac",
+            Self::Aiff => "aiff",
+            Self::Mp3 => "mp3",
         }
     }
 }
@@ -86,6 +137,7 @@ pub(crate) struct Tags {
     pub(crate) genre: Option<String>,
     pub(crate) label: Option<String>,
     pub(crate) catalog_number: Option<String>,
+    #[schemars(extend("exclusiveMinimum" = 0))]
     pub(crate) bpm: Option<f64>,
     pub(crate) compilation: bool,
     pub(crate) isrc: Option<String>,
@@ -106,7 +158,9 @@ pub(crate) struct Loudness {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Cover {
     pub(crate) path: PathBuf,
+    #[schemars(range(min = 1))]
     pub(crate) width: u32,
+    #[schemars(range(min = 1))]
     pub(crate) height: u32,
 }
 
@@ -159,6 +213,8 @@ pub(crate) fn derive(
 ) -> io::Result<Derived> {
     let started = Instant::now();
     let wanted = selection(&job.renditions)?;
+    check_downloads_only(job, &wanted)?;
+    check_tags(&job.tags, &wanted)?;
     let (_, base_sha256) = output::hash(&mut Source::of(caller::open_regular(base)?)?)?;
     if base_sha256 != job.base_sha256 {
         return Err(fault::caller(format!(
@@ -172,17 +228,8 @@ pub(crate) fn derive(
         .as_ref()
         .map(|cover| read_cover(cover, policy))
         .transpose()?;
-    if let Some(bpm) = job.tags.bpm
-        && !(bpm.is_finite() && bpm > 0.0)
-    {
-        return Err(fault::caller(format!("bpm {bpm}")));
-    }
     let stream_metadata = mp4_metadata(&job.tags);
-    if wanted.contains(&Rendition::Stream) {
-        no_nul(&stream_metadata)?;
-    }
     let replaygain = replaygain(job);
-    // Built before the encode, so a date the caller got wrong fails before any work
     let tagging = Tagging {
         id3: id3v2(&job.tags, &replaygain, cover.as_ref())?,
         vorbis: vorbis_comments(&job.tags, &replaygain, cover.as_ref())?,
@@ -193,9 +240,10 @@ pub(crate) fn derive(
     fs::create_dir_all(out)?;
 
     let (stream, downloads) = thread::scope(|scope| {
-        let stream = wanted
-            .contains(&Rendition::Stream)
-            .then(|| scope.spawn(|| make_stream(base, out, policy, &stream_metadata)));
+        let stream = policy
+            .stream
+            .as_ref()
+            .map(|settings| scope.spawn(|| make_stream(base, out, settings, &stream_metadata)));
         let downloads = downloads(base, out, &wanted, &tagging, policy);
         let stream = stream
             .map(|handle| {
@@ -222,26 +270,17 @@ pub(crate) fn derive(
 fn make_stream(
     base: &Path,
     out: &Path,
-    policy: &DerivePolicy,
+    policy: &StreamPolicy,
     metadata: &[(&str, String)],
 ) -> io::Result<Stream> {
-    progress::stage(Stage::Stream, || {
-        stream::make(base, out, &policy.stream, metadata)
-    })
+    progress::stage(Stage::Stream, || stream::make(base, out, policy, metadata))
 }
 
-// A NUL fails ffmpeg's spawn, by which time the downloads have started
-fn no_nul(metadata: &[(&str, String)]) -> io::Result<()> {
-    for (key, value) in metadata {
-        if value.contains('\0') {
-            return Err(fault::caller(format!("{key} holds a NUL")));
-        }
-    }
-    Ok(())
-}
-
-fn selection(renditions: &[Rendition]) -> io::Result<BTreeSet<Rendition>> {
-    let wanted: BTreeSet<Rendition> = renditions.iter().copied().collect();
+fn selection(renditions: &[Request]) -> io::Result<BTreeSet<Rendition>> {
+    let wanted: BTreeSet<Rendition> = renditions
+        .iter()
+        .map(|request| request.rendition())
+        .collect();
     if wanted.is_empty() {
         return Err(fault::caller("the job names no renditions"));
     }
@@ -249,6 +288,189 @@ fn selection(renditions: &[Rendition]) -> io::Result<BTreeSet<Rendition>> {
         return Err(fault::caller("the job names a rendition twice"));
     }
     Ok(wanted)
+}
+
+fn check_downloads_only(job: &Job, wanted: &BTreeSet<Rendition>) -> io::Result<()> {
+    if wanted
+        .iter()
+        .any(|rendition| *rendition != Rendition::Stream)
+    {
+        return Ok(());
+    }
+    for (name, is_set) in [
+        ("cover", job.cover.is_some()),
+        ("track_loudness", job.track_loudness.is_some()),
+        ("album_loudness", job.album_loudness.is_some()),
+    ] {
+        if is_set {
+            return Err(fault::caller(format!(
+                "{name} goes only into downloads, and the job names none"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn check_tags(tags: &Tags, wanted: &BTreeSet<Rendition>) -> io::Result<()> {
+    for (name, value) in [
+        ("title", &tags.title),
+        ("artist", &tags.artist),
+        ("album_artist", &tags.album_artist),
+        ("album", &tags.album),
+        ("date", &tags.date),
+        ("genre", &tags.genre),
+        ("label", &tags.label),
+        ("catalog_number", &tags.catalog_number),
+        ("isrc", &tags.isrc),
+        ("url", &tags.url),
+        ("comment", &tags.comment),
+    ] {
+        let Some(value) = value else {
+            continue;
+        };
+        if value.is_empty() {
+            return Err(fault::caller(format!("{name} is empty")));
+        }
+        if value.contains('\0') {
+            return Err(fault::caller(format!("{name} holds a NUL")));
+        }
+    }
+    if let Some(date) = &tags.date {
+        read_date(date)?;
+    }
+    if let Some(bpm) = tags.bpm
+        && !(bpm.is_finite() && bpm > 0.0)
+    {
+        return Err(fault::caller(format!("bpm {bpm}")));
+    }
+    for rendition in wanted {
+        let lost = match rendition {
+            Rendition::Flac => None,
+            Rendition::Stream => lost_in_mp4(tags),
+            Rendition::Aiff | Rendition::Mp3 => lost_in_id3v23(tags),
+        };
+        if let Some(lost) = lost {
+            return Err(fault::caller(format!(
+                "the {} cannot hold {lost}",
+                rendition.name()
+            )));
+        }
+    }
+    Ok(())
+}
+
+// lofty stops without an error at the first part it cannot read, so the date must print back as it was given
+fn read_date(date: &str) -> io::Result<Timestamp> {
+    let refused = |reason: &dyn Display| fault::caller(format!("date {date}: {reason}"));
+    let timestamp: Timestamp = date.parse().map_err(|error| refused(&error))?;
+    let in_range = timestamp.year >= 1000
+        && timestamp
+            .month
+            .is_none_or(|month| (1..=12).contains(&month))
+        && timestamp.day.is_none_or(|day| (1..=31).contains(&day))
+        && timestamp.hour.is_none_or(|hour| hour < 24)
+        && timestamp.minute.is_none_or(|minute| minute < 60)
+        && timestamp.second.is_none_or(|second| second < 60);
+    if !in_range || timestamp.to_string() != date {
+        return Err(refused(&"not YYYY[-MM[-DD[THH[:MM[:SS]]]]]"));
+    }
+    Ok(timestamp)
+}
+
+// Every field is named, so a new tag does not compile until its place in the MP4 is decided
+fn lost_in_mp4(tags: &Tags) -> Option<String> {
+    let Tags {
+        title: _,
+        artist: _,
+        album_artist: _,
+        album: _,
+        date: _,
+        track_number,
+        track_total,
+        disc_number,
+        disc_total,
+        genre,
+        label,
+        catalog_number,
+        bpm,
+        compilation,
+        isrc,
+        url,
+        comment,
+    } = tags;
+    for (name, is_set) in [
+        ("genre", genre.is_some()),
+        ("label", label.is_some()),
+        ("catalog_number", catalog_number.is_some()),
+        ("bpm", bpm.is_some()),
+        ("compilation", *compilation),
+        ("isrc", isrc.is_some()),
+        ("url", url.is_some()),
+        ("comment", comment.is_some()),
+    ] {
+        if is_set {
+            return Some(name.to_owned());
+        }
+    }
+    // The atoms hold 16 bits and read 0 as unset, and ffmpeg wraps a larger number
+    for (name, value) in [
+        ("track_number", track_number),
+        ("track_total", track_total),
+        ("disc_number", disc_number),
+        ("disc_total", disc_total),
+    ] {
+        if let Some(value) = value
+            && !(1..=u32::from(u16::MAX)).contains(value)
+        {
+            return Some(format!("{name} {value}, only 1 to {}", u16::MAX));
+        }
+    }
+    total_alone(tags)
+}
+
+fn lost_in_id3v23(tags: &Tags) -> Option<String> {
+    // TDAT holds a day and month together, and TIME an hour and minute
+    if let Some(date) = &tags.date
+        && let Ok(timestamp) = read_date(date)
+    {
+        let cuts_day = timestamp.month.is_some() && timestamp.day.is_none();
+        let cuts_minute = timestamp.hour.is_some() && timestamp.minute.is_none();
+        if cuts_day || cuts_minute || timestamp.second.is_some() {
+            return Some(format!("date {date}, only a year, a day or a minute"));
+        }
+    }
+    // lofty rewrites these as the numbered genres ID3v2.3 writes in parentheses
+    if let Some(genre) = &tags.genre
+        && (genre.starts_with('(')
+            || genre.parse::<u8>().is_ok()
+            || matches!(genre.as_str(), "RX" | "CR"))
+    {
+        return Some(format!("genre {genre}, which reads as a genre code"));
+    }
+    // WOAF is Latin-1, and lofty writes `?` for anything outside it
+    if let Some(url) = &tags.url
+        && url.chars().any(|character| u32::from(character) > 0xff)
+    {
+        return Some(format!("url {url}, only Latin-1"));
+    }
+    if let Some(bpm) = tags.bpm
+        && bpm.round() < 1.0
+    {
+        return Some(format!("bpm {bpm}, which rounds to 0"));
+    }
+    total_alone(tags)
+}
+
+fn total_alone(tags: &Tags) -> Option<String> {
+    for (name, number, total) in [
+        ("track", tags.track_number, tags.track_total),
+        ("disc", tags.disc_number, tags.disc_total),
+    ] {
+        if number.is_none() && total.is_some() {
+            return Some(format!("{name}_total without {name}_number"));
+        }
+    }
+    None
 }
 
 struct Tagging {
@@ -342,6 +564,12 @@ struct CoverImage {
 }
 
 fn read_cover(cover: &Cover, policy: &DerivePolicy) -> io::Result<CoverImage> {
+    if cover.width == 0 || cover.height == 0 {
+        return Err(fault::caller(format!(
+            "cover is {}x{} pixels",
+            cover.width, cover.height
+        )));
+    }
     let mut file = caller::open(&cover.path)?;
     let bytes = file.metadata()?.len();
     if bytes > policy.cover_max_bytes {
@@ -484,9 +712,7 @@ fn id3v2(tags: &Tags, replaygain: &ReplayGain, cover: Option<&CoverImage>) -> io
         }
     }
     if let (Some(date), Ok(id)) = (&tags.date, FrameId::new("TDRC")) {
-        let timestamp: Timestamp = date
-            .parse()
-            .map_err(|error| fault::caller(format!("date {date}: {error}")))?;
+        let timestamp = read_date(date)?;
         tag.insert(Frame::Timestamp(TimestampFrame::new(
             id,
             TextEncoding::UTF16,
@@ -890,6 +1116,27 @@ mod tests {
         assert_eq!(comments.get("REPLAYGAIN_REFERENCE_LOUDNESS"), None);
         let frames = id3v23_frames(&tags("2012", 128.0), None);
         assert_eq!(text(&frames, "TCMP").as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn id3v23_writes_what_it_accepts_unchanged() {
+        for genre in ["Psytrance", "Rock (Live)", "300", "Drum & Bass"] {
+            let tags = Tags {
+                genre: Some(genre.to_owned()),
+                date: Some("2012-05-01T12:30".to_owned()),
+                url: Some("https://example.com/\u{fc}".to_owned()),
+                bpm: Some(0.5),
+                ..Tags::default()
+            };
+            assert_eq!(lost_in_id3v23(&tags), None, "{genre}");
+            let frames = id3v23_frames(&tags, None);
+            assert_eq!(text(&frames, "TCON").as_deref(), Some(genre));
+            assert_eq!(text(&frames, "TDAT").as_deref(), Some("0105"));
+            assert_eq!(text(&frames, "TIME").as_deref(), Some("1230"));
+            assert_eq!(text(&frames, "TBPM").as_deref(), Some("1"));
+            let (_, url) = frames.iter().find(|(id, _)| id == "WOAF").unwrap();
+            assert_eq!(url, b"https://example.com/\xfc");
+        }
     }
 
     fn cover() -> CoverImage {

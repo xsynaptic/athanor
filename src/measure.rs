@@ -2,18 +2,20 @@ pub mod loudness;
 mod musical;
 mod wavedata;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::Path;
-use std::thread;
+use std::thread::{self, ScopedJoinHandle};
 use std::time::Instant;
 
+use clap::ValueEnum;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::commit::commit;
 use crate::decode::{self, Decoder, Samples};
+use crate::fault;
 use crate::ffmpeg::{FFMPEG, Log, Pcm, RawInput, Simd};
 use crate::notice::{Notice, Warning, WarningCode};
 use crate::output::{OutputFile, hex};
@@ -30,6 +32,22 @@ const CLIP_RUN: u32 = 3;
 // Audibility follows density; an estimate, not yet checked by ear
 const CLIP_RUNS_PER_MINUTE: f64 = 10.0;
 const LONGEST_COUNTED_RUN: u32 = 64;
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Analysis {
+    Waveform,
+    Fingerprint,
+    Bpm,
+    Key,
+}
+
+pub(crate) fn selection(analyses: &[Analysis]) -> io::Result<BTreeSet<Analysis>> {
+    let wanted: BTreeSet<Analysis> = analyses.iter().copied().collect();
+    if wanted.len() != analyses.len() {
+        return Err(fault::caller("--analyses names an analysis twice"));
+    }
+    Ok(wanted)
+}
 
 // 4x can miss a peak near Nyquist by 0.1 dB
 pub(crate) fn true_peak_chain(rate: u32) -> String {
@@ -60,16 +78,21 @@ pub(crate) fn true_peak_reading(log: &str) -> io::Result<Reading> {
     }
 }
 
+// An analysis the caller did not ask for has no key, so `absent` only ever means it ran and gave no reading
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct Measurements {
     // In probe's layout, so a passthrough base can be checked against the upload
     pub(crate) pcm_sha256: String,
     pub(crate) loudness: Loudness,
     pub(crate) clipping: Clipping,
-    pub(crate) waveform: Waveform,
-    pub(crate) fingerprint: Fingerprint,
-    pub(crate) bpm: Bpm,
-    pub(crate) key: Key,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) waveform: Option<Waveform>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) fingerprint: Option<Fingerprint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) bpm: Option<Bpm>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) key: Option<Key>,
     pub(crate) seconds: Timings,
 }
 
@@ -161,58 +184,69 @@ pub(crate) enum FingerprintAbsence {
     TooShort,
 }
 
-#[derive(Serialize, JsonSchema, Default)]
+#[derive(Serialize, JsonSchema)]
 #[schemars(rename = "MeasureTimings")]
 pub(crate) struct Timings {
-    pub(crate) decode_loudness_waveform: f64,
-    pub(crate) fingerprint: f64,
-    pub(crate) bpm_key: f64,
+    pub(crate) decode: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) fingerprint: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) bpm_key: Option<f64>,
     pub(crate) total: f64,
 }
 
 pub(crate) fn measure(
     base: &Path,
     out: &Path,
+    wanted: &BTreeSet<Analysis>,
     policy: &Policy,
 ) -> io::Result<(Measurements, Vec<Warning>)> {
     let started = Instant::now();
     let base_arg = base.to_string_lossy().into_owned();
+    let waveform_policy = wanted
+        .contains(&Analysis::Waveform)
+        .then_some(&policy.waveform);
+    let wants_fingerprint = wanted.contains(&Analysis::Fingerprint);
+    let wants_musical = wanted.contains(&Analysis::Bpm) || wanted.contains(&Analysis::Key);
 
     let (decoded, fingerprint, musical) = thread::scope(|scope| {
-        let musical = scope.spawn(|| {
-            let started = Instant::now();
-            let readings = musical::analyze(base, out, &policy.analyzers)?;
-            Ok::<_, io::Error>((readings, started.elapsed().as_secs_f64()))
+        let musical = wants_musical.then(|| {
+            scope.spawn(|| {
+                let started = Instant::now();
+                let readings = musical::analyze(base, out, wanted, &policy.analyzers)?;
+                Ok((readings, started.elapsed().as_secs_f64()))
+            })
         });
-        let fingerprint = scope.spawn(|| {
-            let started = Instant::now();
-            let finished = run(FPCALC, &fingerprint_args(&policy.fingerprint, &base_arg))?;
-            Ok::<_, io::Error>((finished, started.elapsed().as_secs_f64()))
+        let fingerprint = wants_fingerprint.then(|| {
+            scope.spawn(|| {
+                let started = Instant::now();
+                let finished = run(FPCALC, &fingerprint_args(&policy.fingerprint, &base_arg))?;
+                Ok((finished, started.elapsed().as_secs_f64()))
+            })
         });
-        let decoded = decode_pass(base, &policy.waveform);
+        let decoded = decode_pass(base, waveform_policy);
         (
             decoded,
-            fingerprint
-                .join()
-                .unwrap_or_else(|_| Err(io::Error::other("fingerprint thread panicked"))),
-            musical
-                .join()
-                .unwrap_or_else(|_| Err(io::Error::other("bpm and key thread panicked"))),
+            fingerprint.map(|handle| join(handle, "fingerprint")),
+            musical.map(|handle| join(handle, "bpm and key")),
         )
     });
     let decoded = decoded?;
-    let (fingerprint_run, fingerprint_seconds) = fingerprint?;
-    let ((bpm, key), bpm_key_seconds) = musical?;
+    let (fingerprint_run, fingerprint_seconds) = fingerprint.transpose()?.unzip();
+    let (musical, bpm_key_seconds) = musical.transpose()?.unzip();
+    let (bpm, key) = musical.unwrap_or_default();
 
-    let (file, facts) = wavedata::write(
-        decoded.pairs,
-        &decoded.bands,
-        decoded.rate,
-        &policy.waveform,
-    )?;
-    commit(&out.join(wavedata::FILE), &file)?;
-    let fingerprint = fingerprint_reading(&fingerprint_run, &policy.fingerprint)?;
     let ffmpeg = subprocess::version(FFMPEG, "-version")?;
+    let waveform = decoded
+        .waveform
+        .map(|(pairs, bands)| {
+            let analyzer = ffmpeg.clone();
+            write_waveform(out, pairs, &bands, decoded.rate, analyzer, &policy.waveform)
+        })
+        .transpose()?;
+    let fingerprint = fingerprint_run
+        .map(|finished| fingerprint_reading(&finished, &policy.fingerprint))
+        .transpose()?;
     let loudness = decoded
         .meter
         .finish(decoded.true_peak, format!("{ffmpeg}, soxr 8x"));
@@ -221,23 +255,42 @@ pub(crate) fn measure(
         pcm_sha256: decoded.pcm_sha256,
         loudness,
         clipping: decoded.clipping,
-        waveform: Waveform {
-            file: OutputFile::read(out, wavedata::FILE)?,
-            recipe: recipe::of(&policy.waveform)?,
-            analyzer: ffmpeg,
-            facts,
-        },
+        waveform,
         fingerprint,
         bpm,
         key,
         seconds: Timings {
-            decode_loudness_waveform: decoded.seconds,
+            decode: decoded.seconds,
             fingerprint: fingerprint_seconds,
             bpm_key: bpm_key_seconds,
             total: started.elapsed().as_secs_f64(),
         },
     };
     Ok((measurements, warnings))
+}
+
+fn join<T>(handle: ScopedJoinHandle<'_, io::Result<T>>, name: &str) -> io::Result<T> {
+    handle
+        .join()
+        .unwrap_or_else(|_| Err(io::Error::other(format!("{name} thread panicked"))))
+}
+
+fn write_waveform(
+    out: &Path,
+    pairs: wavedata::Pairs,
+    bands: &wavedata::BandLevels,
+    rate: u32,
+    analyzer: String,
+    policy: &WaveformPolicy,
+) -> io::Result<Waveform> {
+    let (file, facts) = wavedata::write(pairs, bands, rate, policy)?;
+    commit(&out.join(wavedata::FILE), &file)?;
+    Ok(Waveform {
+        file: OutputFile::read(out, wavedata::FILE)?,
+        recipe: recipe::of(policy)?,
+        analyzer,
+        facts,
+    })
 }
 
 fn fingerprint_args(policy: &FingerprintPolicy, base: &str) -> Vec<String> {
@@ -314,8 +367,7 @@ fn warnings(clipping: &Clipping, loudness: &Loudness) -> Vec<Warning> {
 struct Decoded {
     meter: Meter,
     clipping: Clipping,
-    pairs: wavedata::Pairs,
-    bands: wavedata::BandLevels,
+    waveform: Option<(wavedata::Pairs, wavedata::BandLevels)>,
     rate: u32,
     true_peak: Reading,
     pcm_sha256: String,
@@ -323,7 +375,7 @@ struct Decoded {
 }
 
 // ffmpeg always takes two channels, a mono base as `L = R`, so the waveform has one path and the true peak reads the same
-fn decode_pass(base: &Path, waveform: &WaveformPolicy) -> io::Result<Decoded> {
+fn decode_pass(base: &Path, waveform: Option<&WaveformPolicy>) -> io::Result<Decoded> {
     let started = Instant::now();
     let (mut decoder, spec) = decode::open_known(base)?;
     let (rate, channels) = (spec.rate, spec.channels);
@@ -336,28 +388,36 @@ fn decode_pass(base: &Path, waveform: &WaveformPolicy) -> io::Result<Decoded> {
         simd: Simd::On,
     }
     .args();
-    args.extend(
-        [
-            "-filter_complex",
-            &format!(
-                "[0:a]asplit=2[to_bands][to_peak];{};[to_peak]{},anullsink",
-                wavedata::filter("to_bands", waveform),
-                true_peak_chain(rate)
-            ),
-            "-map",
-            "[bands]",
-            "-f",
-            "f32le",
-            "pipe:1",
-        ]
-        .map(str::to_owned),
-    );
-    let mut tally = Tally::new(channels);
+    let peak = true_peak_chain(rate);
+    if let Some(policy) = waveform {
+        let bands = wavedata::filter("to_bands", policy);
+        let graph = format!("[0:a]asplit=2[to_bands][to_peak];{bands};[to_peak]{peak},anullsink");
+        args.extend(
+            [
+                "-filter_complex",
+                &graph,
+                "-map",
+                "[bands]",
+                "-f",
+                "f32le",
+                "pipe:1",
+            ]
+            .map(str::to_owned),
+        );
+    } else {
+        args.extend(["-af", &peak, "-f", "null", "-"].map(str::to_owned));
+    }
+    let mut tally = Tally::new(channels, waveform.map(|_| wavedata::Pairs::default()));
     let (bands, log) = run_piped(
         FFMPEG,
         &args,
         |stdin| feed(&mut decoder, channels, &mut tally, &mut meter, stdin),
-        wavedata::reduce_bands,
+        |stdout| {
+            if waveform.is_some() {
+                return wavedata::reduce_bands(stdout).map(Some);
+            }
+            io::copy(stdout, &mut io::sink()).map(|_| None)
+        },
     )?;
     let Tally {
         mut clipping,
@@ -369,8 +429,7 @@ fn decode_pass(base: &Path, waveform: &WaveformPolicy) -> io::Result<Decoded> {
     Ok(Decoded {
         meter,
         clipping,
-        pairs,
-        bands,
+        waveform: pairs.zip(bands),
         rate,
         true_peak: true_peak_reading(&log)?,
         pcm_sha256: hex(&hasher.finalize()),
@@ -398,7 +457,7 @@ fn feed(
 
 struct Tally {
     clipping: Clipping,
-    pairs: wavedata::Pairs,
+    pairs: Option<wavedata::Pairs>,
     hasher: Sha256,
     floats: Vec<f64>,
     bytes: Vec<u8>,
@@ -406,14 +465,14 @@ struct Tally {
 }
 
 impl Tally {
-    fn new(channels: usize) -> Self {
+    fn new(channels: usize, pairs: Option<wavedata::Pairs>) -> Self {
         Self {
             clipping: Clipping {
                 run_threshold: CLIP_RUN,
                 open_runs: vec![0; channels],
                 ..Clipping::default()
             },
-            pairs: wavedata::Pairs::default(),
+            pairs,
             hasher: Sha256::new(),
             floats: Vec::new(),
             bytes: Vec::new(),
@@ -446,7 +505,9 @@ impl Tally {
         if frame.len() == 1 {
             right = left;
         }
-        self.pairs.add(left, right);
+        if let Some(pairs) = &mut self.pairs {
+            pairs.add(left, right);
+        }
         self.bytes.extend_from_slice(&left.to_le_bytes());
         self.bytes.extend_from_slice(&right.to_le_bytes());
     }
@@ -468,7 +529,7 @@ mod tests {
             let fed = feed(
                 &mut decoder,
                 spec.channels,
-                &mut Tally::new(spec.channels),
+                &mut Tally::new(spec.channels, None),
                 &mut Meter::new(spec.channels, spec.rate).unwrap(),
                 &mut io::sink(),
             );

@@ -1132,15 +1132,21 @@ expression: printed
         "type": "object",
         "properties": {
           "bpm_key": {
-            "type": "number",
+            "type": [
+              "number",
+              "null"
+            ],
             "format": "double"
           },
-          "decode_loudness_waveform": {
+          "decode": {
             "type": "number",
             "format": "double"
           },
           "fingerprint": {
-            "type": "number",
+            "type": [
+              "number",
+              "null"
+            ],
             "format": "double"
           },
           "total": {
@@ -1149,9 +1155,7 @@ expression: printed
           }
         },
         "required": [
-          "decode_loudness_waveform",
-          "fingerprint",
-          "bpm_key",
+          "decode",
           "total"
         ]
       },
@@ -1159,16 +1163,37 @@ expression: printed
         "type": "object",
         "properties": {
           "bpm": {
-            "$ref": "#/$defs/Bpm"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Bpm"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "clipping": {
             "$ref": "#/$defs/Clipping"
           },
           "fingerprint": {
-            "$ref": "#/$defs/Fingerprint"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Fingerprint"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "key": {
-            "$ref": "#/$defs/Key"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Key"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "loudness": {
             "$ref": "#/$defs/Loudness"
@@ -1180,17 +1205,20 @@ expression: printed
             "$ref": "#/$defs/MeasureTimings"
           },
           "waveform": {
-            "$ref": "#/$defs/Waveform"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Waveform"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "pcm_sha256",
           "loudness",
           "clipping",
-          "waveform",
-          "fingerprint",
-          "bpm",
-          "key",
           "seconds"
         ]
       },
@@ -2016,11 +2044,17 @@ expression: printed
             "$ref": "#/$defs/Mp3Policy"
           },
           "stream": {
-            "$ref": "#/$defs/StreamPolicy"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/StreamPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
-          "stream",
           "flac",
           "aiff",
           "mp3",
@@ -2569,7 +2603,7 @@ expression: printed
       "renditions": {
         "type": "array",
         "items": {
-          "$ref": "#/$defs/Rendition"
+          "$ref": "#/$defs/Request"
         },
         "minItems": 1,
         "uniqueItems": true
@@ -2609,7 +2643,7 @@ expression: printed
           "height": {
             "type": "integer",
             "format": "uint32",
-            "minimum": 0
+            "minimum": 1
           },
           "path": {
             "type": "string"
@@ -2617,7 +2651,7 @@ expression: printed
           "width": {
             "type": "integer",
             "format": "uint32",
-            "minimum": 0
+            "minimum": 1
           }
         },
         "additionalProperties": false,
@@ -2680,13 +2714,70 @@ expression: printed
           }
         ]
       },
-      "Rendition": {
-        "type": "string",
-        "enum": [
-          "stream",
-          "flac",
-          "aiff",
-          "mp3"
+      "Request": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "bitrate_kbps": {
+                "type": "integer",
+                "format": "uint32",
+                "enum": [
+                  128,
+                  160
+                ],
+                "minimum": 0
+              },
+              "rendition": {
+                "type": "string",
+                "const": "stream"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "rendition",
+              "bitrate_kbps"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "rendition": {
+                "type": "string",
+                "const": "flac"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "rendition"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "rendition": {
+                "type": "string",
+                "const": "aiff"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "rendition"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "rendition": {
+                "type": "string",
+                "const": "mp3"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "rendition"
+            ]
+          }
         ]
       },
       "Tags": {
@@ -2719,7 +2810,8 @@ expression: printed
               "null"
             ],
             "format": "double",
-            "default": null
+            "default": null,
+            "exclusiveMinimum": 0
           },
           "catalog_number": {
             "type": [
@@ -2877,5 +2969,48 @@ expression: printed
         ]
       }
     }
+  },
+  "recipes": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Recipes",
+    "type": "object",
+    "properties": {
+      "aiff": {
+        "type": "string"
+      },
+      "base": {
+        "type": "string"
+      },
+      "fingerprint": {
+        "type": "string"
+      },
+      "flac": {
+        "type": "string"
+      },
+      "mp3": {
+        "type": "string"
+      },
+      "stream": {
+        "type": "object",
+        "additionalProperties": false,
+        "patternProperties": {
+          "^\\d+$": {
+            "type": "string"
+          }
+        }
+      },
+      "waveform": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "base",
+      "waveform",
+      "fingerprint",
+      "flac",
+      "aiff",
+      "mp3",
+      "stream"
+    ]
   }
 }

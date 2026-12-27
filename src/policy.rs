@@ -35,19 +35,7 @@ pub const DEFAULT: Policy = Policy {
         bpm_fold_low: 80.0,
     },
     derive: DerivePolicy {
-        stream: StreamPolicy {
-            revision: 1,
-            codec: "opus",
-            sample_rate: 48_000,
-            soxr_precision: 28,
-            soxr_cutoff: 0.95,
-            bitrate_kbps: 160,
-            frame_ms: 20,
-            compression_level: 10,
-            container: "mp4",
-            movie_timescale: 48_000,
-            tags: MP4_TAGS,
-        },
+        stream: None,
         flac: FlacPolicy {
             revision: 1,
             tags: VORBIS_TAGS,
@@ -71,6 +59,27 @@ pub const DEFAULT: Policy = Policy {
 const VORBIS_TAGS: u32 = 1;
 const ID3V23_TAGS: u32 = 1;
 const MP4_TAGS: u32 = 1;
+
+pub(crate) const STREAM_BITRATES_KBPS: [u32; 2] = [128, 160];
+
+pub(crate) fn stream(bitrate_kbps: u32) -> Option<StreamPolicy> {
+    if !STREAM_BITRATES_KBPS.contains(&bitrate_kbps) {
+        return None;
+    }
+    Some(StreamPolicy {
+        revision: 1,
+        codec: "opus",
+        sample_rate: 48_000,
+        soxr_precision: 28,
+        soxr_cutoff: 0.95,
+        bitrate_kbps,
+        frame_ms: 20,
+        compression_level: 10,
+        container: "mp4",
+        movie_timescale: 48_000,
+        tags: MP4_TAGS,
+    })
+}
 
 pub(crate) trait Recipe: Serialize {
     const NAME: &'static str;
@@ -173,7 +182,8 @@ pub(crate) struct AnalyzerPolicy {
 // A FLAC metadata block holds under 16 MiB, so the cover cap sits well inside it
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub(crate) struct DerivePolicy {
-    pub(crate) stream: StreamPolicy,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stream: Option<StreamPolicy>,
     pub(crate) flac: FlacPolicy,
     pub(crate) aiff: AiffPolicy,
     pub(crate) mp3: Mp3Policy,
@@ -236,44 +246,57 @@ mod tests {
     use crate::recipe;
 
     // Append a row with each bump and never edit one, so a recipe names one set of settings for good
-    const RECORDED: &[(&str, u64, &str)] = &[
-        ("base", 1, "077fa51e"),
-        ("stream", 1, "e3d2ef40"),
-        ("waveform", 1, "f2510de4"),
-        ("fingerprint", 1, "f789992f"),
-        ("flac", 1, "6faf410e"),
-        ("aiff", 1, "87621b78"),
-        ("mp3", 1, "0f9fd96a"),
+    const RECORDED: &[(&str, u64, Option<u32>, &str)] = &[
+        ("base", 1, None, "077fa51e"),
+        ("stream", 1, Some(160), "e3d2ef40"),
+        ("waveform", 1, None, "f2510de4"),
+        ("fingerprint", 1, None, "f789992f"),
+        ("flac", 1, None, "6faf410e"),
+        ("aiff", 1, None, "87621b78"),
+        ("mp3", 1, None, "0f9fd96a"),
+        ("stream", 1, Some(128), "d1d323ea"),
     ];
 
-    fn entry<Settings: Recipe>(settings: &Settings) -> (&'static str, u64, String) {
+    type Entry = (&'static str, u64, Option<u32>, String);
+
+    fn entry<Settings: Recipe>(settings: &Settings, bitrate: Option<u32>) -> Entry {
         let revision = serde_json::to_value(settings).unwrap()["revision"]
             .as_u64()
             .unwrap();
-        (Settings::NAME, revision, recipe::of(settings).unwrap())
+        (
+            Settings::NAME,
+            revision,
+            bitrate,
+            recipe::of(settings).unwrap(),
+        )
     }
 
     #[test]
     fn every_recipe_change_bumps_its_revision() {
         let derive = DEFAULT.derive;
-        let current = [
-            entry(&DEFAULT.base),
-            entry(&derive.stream),
-            entry(&DEFAULT.waveform),
-            entry(&DEFAULT.fingerprint),
-            entry(&derive.flac),
-            entry(&derive.aiff),
-            entry(&derive.mp3),
+        let mut current = vec![
+            entry(&DEFAULT.base, None),
+            entry(&DEFAULT.waveform, None),
+            entry(&DEFAULT.fingerprint, None),
+            entry(&derive.flac, None),
+            entry(&derive.aiff, None),
+            entry(&derive.mp3, None),
         ];
+        for bitrate in STREAM_BITRATES_KBPS {
+            current.push(entry(&stream(bitrate).unwrap(), Some(bitrate)));
+        }
         let mut problems = Vec::new();
-        for (name, revision, recipe) in current {
+        for (name, revision, bitrate, recipe) in current {
+            let label = bitrate.map_or_else(|| name.to_owned(), |kbps| format!("{name} {kbps}k"));
             let recorded = RECORDED
                 .iter()
-                .find(|(row_name, row_revision, _)| *row_name == name && *row_revision == revision);
+                .find(|(row_name, row_revision, row_bitrate, _)| {
+                    (*row_name, *row_revision, *row_bitrate) == (name, revision, bitrate)
+                });
             match recorded {
-                None => problems.push(format!("{name} revision {revision} is new: record it as {recipe}")),
-                Some((_, _, recorded)) if *recorded != recipe => problems.push(format!(
-                    "{name}'s settings moved under revision {revision}: bump the revision and record its recipe {recipe}"
+                None => problems.push(format!("{label} revision {revision} is new: record it as {recipe}")),
+                Some((_, _, _, recorded)) if *recorded != recipe => problems.push(format!(
+                    "{label}'s settings moved under revision {revision}: bump the revision and record its recipe {recipe}"
                 )),
                 Some(_) => {}
             }

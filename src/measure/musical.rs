@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -7,6 +8,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::decode::{self, Decoder, Samples};
+use crate::measure::{Analysis, join};
 use crate::policy::AnalyzerPolicy;
 use crate::subprocess::{self, run};
 
@@ -76,38 +78,50 @@ pub(crate) struct Tempo {
     pub(crate) stability: Stability,
 }
 
-pub(crate) fn analyze(base: &Path, out: &Path, policy: &AnalyzerPolicy) -> io::Result<(Bpm, Key)> {
-    let bpm_analyzer = subprocess::version(QM_BEATS, "--version")?;
-    let key_analyzer = subprocess::version(KEYDETECT, "--version")?;
+pub(crate) fn analyze(
+    base: &Path,
+    out: &Path,
+    wanted: &BTreeSet<Analysis>,
+    policy: &AnalyzerPolicy,
+) -> io::Result<(Option<Bpm>, Option<Key>)> {
+    let version_of = |analysis: Analysis, program: &str| {
+        wanted
+            .contains(&analysis)
+            .then(|| subprocess::version(program, "--version"))
+            .transpose()
+    };
+    let bpm_analyzer = version_of(Analysis::Bpm, QM_BEATS)?;
+    let key_analyzer = version_of(Analysis::Key, KEYDETECT)?;
     let wav = out.join("analysis.wav");
     let written = write_mono_wav(base, &wav, policy.max_seconds);
     let Some(()) = written? else {
         return Ok((
-            Bpm::Absent {
-                analyzer: bpm_analyzer,
+            bpm_analyzer.map(|analyzer| Bpm::Absent {
+                analyzer,
                 reason: BpmAbsence::LongerThanAnalyzerCap,
-            },
-            Key::Absent {
-                analyzer: key_analyzer,
+            }),
+            key_analyzer.map(|analyzer| Key::Absent {
+                analyzer,
                 reason: KeyAbsence::LongerThanAnalyzerCap,
-            },
+            }),
         ));
     };
     let wav_arg = wav.to_string_lossy().into_owned();
-    let (beats, key) = thread::scope(|scope| {
-        let key = scope.spawn(|| run(KEYDETECT, std::slice::from_ref(&wav_arg)));
-        let beats = run(QM_BEATS, std::slice::from_ref(&wav_arg));
-        (
-            beats,
-            key.join()
-                .unwrap_or_else(|_| Err(io::Error::other("keydetect thread panicked"))),
-        )
+    let (bpm, key) = thread::scope(|scope| {
+        let key = key_analyzer.map(|analyzer| {
+            let wav_arg = &wav_arg;
+            scope.spawn(move || {
+                key_reading(&run(KEYDETECT, std::slice::from_ref(wav_arg))?, analyzer)
+            })
+        });
+        let bpm = bpm_analyzer.map(|analyzer| {
+            let beats = run(QM_BEATS, std::slice::from_ref(&wav_arg))?;
+            bpm(&beats, analyzer, policy.bpm_fold_low)
+        });
+        (bpm, key.map(|handle| join(handle, KEYDETECT)))
     });
     fs::remove_file(&wav)?;
-    Ok((
-        bpm(&beats?, bpm_analyzer, policy.bpm_fold_low)?,
-        key_reading(&key?, key_analyzer)?,
-    ))
+    Ok((bpm.transpose()?, key.transpose()?))
 }
 
 fn bpm(finished: &subprocess::Finished, analyzer: String, fold_low: f64) -> io::Result<Bpm> {

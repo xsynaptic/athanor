@@ -48,7 +48,7 @@ fn emit(event: &Event) {
     }
 }
 
-// Progress lines, or the `schema` command's one document, which emits no progress
+// Progress lines, or the one document of `schema` or `recipes`, which emit no progress
 pub(crate) fn print(bytes: &[u8]) -> io::Result<()> {
     #[expect(
         clippy::disallowed_methods,
