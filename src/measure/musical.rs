@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::thread;
@@ -10,6 +10,7 @@ use serde::Serialize;
 use crate::decode::{self, Decoder, Samples};
 use crate::measure::{Analysis, join};
 use crate::policy::AnalyzerPolicy;
+use crate::scratch::Scratch;
 use crate::subprocess::{self, run};
 
 const QM_BEATS: &str = "qm-beats";
@@ -92,9 +93,9 @@ pub(crate) fn analyze(
     };
     let bpm_analyzer = version_of(Analysis::Bpm, QM_BEATS)?;
     let key_analyzer = version_of(Analysis::Key, KEYDETECT)?;
-    let wav = out.join("analysis.wav");
-    let written = write_mono_wav(base, &wav, policy.max_seconds);
-    let Some(()) = written? else {
+    let wav = Scratch::new(out.join("analysis.wav"));
+    let written = write_mono_wav(base, wav.path(), policy.max_seconds)?;
+    let Some(()) = written else {
         return Ok((
             bpm_analyzer.map(|analyzer| Bpm::Absent {
                 analyzer,
@@ -106,7 +107,7 @@ pub(crate) fn analyze(
             }),
         ));
     };
-    let wav_arg = wav.to_string_lossy().into_owned();
+    let wav_arg = wav.path().to_string_lossy().into_owned();
     let (bpm, key) = thread::scope(|scope| {
         let key = key_analyzer.map(|analyzer| {
             let wav_arg = &wav_arg;
@@ -120,7 +121,6 @@ pub(crate) fn analyze(
         });
         (bpm, key.map(|handle| join(handle, KEYDETECT)))
     });
-    fs::remove_file(&wav)?;
     Ok((bpm.transpose()?, key.transpose()?))
 }
 
@@ -197,8 +197,6 @@ fn write_mono_wav(base: &Path, path: &Path, max_seconds: f64) -> io::Result<Opti
     let mut writer = BufWriter::with_capacity(1 << 20, file);
     writer.write_all(&wav_header(rate, 0))?;
     if write_mono(&mut decoder, channels, max_frames, &mut writer)?.is_none() {
-        drop(writer);
-        fs::remove_file(path)?;
         return Ok(None);
     }
     let data_bytes = u32::try_from(decoder.frames() * 2).map_err(io::Error::other)?;
@@ -361,8 +359,11 @@ fn usize_to_float(value: usize) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use std::{env, fs, process};
+
     use super::*;
     use crate::fault::{self, Class};
+    use crate::policy;
 
     #[test]
     fn a_base_whose_md5_does_not_match_is_never_analyzed() {
@@ -377,6 +378,27 @@ mod tests {
             let class = written.as_ref().map(|done| *done).map_err(fault::class);
             assert_eq!(class, expected, "{name}: {written:?}");
         }
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The base is an input here, and `analyze` reads it from a path"
+    )]
+    #[test]
+    fn a_base_that_fails_partway_leaves_no_working_file() {
+        let out = env::temp_dir().join(format!("athanor-musical-{}", process::id()));
+        fs::create_dir_all(&out).unwrap();
+        let base = out.join("base.flac");
+        let bytes = fixture_gen::build("flac-md5-mismatch.flac").unwrap().bytes;
+        fs::write(&base, bytes).unwrap();
+        let analyzed = analyze(&base, &out, &BTreeSet::new(), &policy::DEFAULT.analyzers);
+        let left: Vec<_> = fs::read_dir(&out)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        fs::remove_dir_all(&out).unwrap();
+        assert!(analyzed.is_err());
+        assert_eq!(left, ["base.flac"]);
     }
 
     #[test]

@@ -42,7 +42,7 @@ The Docker image includes ffmpeg and the analyzers at pinned versions, and is ta
 
 ```sh
 cargo xtask image
-docker run --rm --init --network none -v "$PWD:/work" -w /work athanor:0.4.0 ingest track.wav --analyses waveform --out out
+docker run --rm --init --network none -v "$PWD:/work" -w /work athanor:0.4.1 ingest track.wav --analyses waveform --out out
 ```
 
 This writes `base.flac`, `waveform.wavedata` and `manifest.json` to `out/`.

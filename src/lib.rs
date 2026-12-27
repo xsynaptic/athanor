@@ -19,6 +19,7 @@ pub mod probe;
 mod progress;
 mod recipe;
 mod run;
+mod scratch;
 mod stream;
 mod subprocess;
 
