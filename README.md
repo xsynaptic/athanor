@@ -31,7 +31,7 @@ A tag that one of the renditions cannot hold as given is refused rather than dro
 
 ## Design
 
-- **Source files are untrusted.** Only Rust code reads them, with a CPU limit on decoding. ffmpeg only sees PCM that athanor decoded or files that athanor wrote. The code contains no `unsafe`.
+- **Source files are untrusted.** Only Rust code reads them, with limits on the CPU and memory a file can claim. ffmpeg only sees PCM that athanor decoded or files that athanor wrote. The code contains no `unsafe`.
 - **The base is reproducible.** The same source gives the same bytes on arm64 and amd64, and tests check them against committed hashes.
 - **Stale files are easy to find.** Each output's manifest entry carries a `recipe`, a short hash of its settings, so a caller can tell what to regenerate after an update. `athanor recipes` prints them before any work starts.
 - **Failures are explicit.** Exit codes distinguish a refused file, a caller's mistake, an internal fault and a host problem worth retrying, and errors are logged to stderr as JSON. A refusal leaves a manifest that says why; a run that fails leaves none.
@@ -42,7 +42,7 @@ The Docker image includes ffmpeg and the analyzers at pinned versions, and is ta
 
 ```sh
 cargo xtask image
-docker run --rm --init --network none -v "$PWD:/work" -w /work athanor:0.4.1 ingest track.wav --analyses waveform --out out
+docker run --rm --init --network none -v "$PWD:/work" -w /work athanor:0.4.2 ingest track.wav --analyses waveform --out out
 ```
 
 This writes `base.flac`, `waveform.wavedata` and `manifest.json` to `out/`.
@@ -53,6 +53,7 @@ This writes `base.flac`, `waveform.wavedata` and `manifest.json` to `out/`.
 cargo xtask check      # format, dependency and lint checks, then the tests that need no Docker
 cargo xtask fix        # autofix what it can, then check
 cargo xtask test-full  # every test, in Docker
+cargo xtask soak       # a minute of randomly damaged files, before a decoder upgrade
 ```
 
 `check` needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) and [cargo-shear](https://github.com/Boshen/cargo-shear). Test audio is generated in memory, including the EBU Tech 3341 and 3342 signals used to verify the loudness meter.

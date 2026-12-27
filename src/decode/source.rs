@@ -2,6 +2,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use symphonia::core::io::MediaSource;
@@ -38,12 +39,62 @@ impl ReadFailure {
     }
 }
 
+// Symphonia 0.6.1 reads as much into memory as a file claims to hold, so this limits how much one call can read
+#[derive(Clone)]
+pub(super) struct ReadBudget {
+    limit: u64,
+    shared: Arc<Spending>,
+}
+
+#[derive(Default)]
+struct Spending {
+    spent: AtomicU64,
+    exceeded: AtomicBool,
+}
+
+impl ReadBudget {
+    fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            shared: Arc::default(),
+        }
+    }
+
+    // This does not clear `exceeded`, because Symphonia may have carried on without the data that was refused
+    pub(super) fn renew(&self) {
+        self.shared.spent.store(0, Ordering::Relaxed);
+    }
+
+    pub(super) fn spent(&self) -> u64 {
+        self.shared.spent.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn exceeded(&self) -> bool {
+        self.shared.exceeded.load(Ordering::Relaxed)
+    }
+
+    // The read is refused outright instead of shortened, because Symphonia takes a short read for the end of the file
+    fn admit(&self, wanted: usize) -> io::Result<()> {
+        let spent = self.shared.spent.load(Ordering::Relaxed);
+        if self.exceeded() || spent.saturating_add(wanted as u64) > self.limit {
+            self.shared.exceeded.store(true, Ordering::Relaxed);
+            return Err(io::Error::other("read limit exceeded"));
+        }
+        Ok(())
+    }
+
+    fn spend(&self, read: usize) {
+        self.shared.spent.fetch_add(read as u64, Ordering::Relaxed);
+    }
+}
+
 // The upload chooses where Symphonia seeks, and filesystems disagree on how far a seek may go, so none reaches the OS
 pub(crate) struct Source<Device> {
     device: Device,
     length: u64,
     position: u64,
     failure: ReadFailure,
+    budget: Option<ReadBudget>,
 }
 
 impl Source<File> {
@@ -65,7 +116,14 @@ impl<Device> Source<Device> {
             length,
             position: 0,
             failure: ReadFailure::default(),
+            budget: None,
         }
+    }
+
+    pub(super) fn limited(mut self, limit: u64) -> (Self, ReadBudget) {
+        let budget = ReadBudget::new(limit);
+        self.budget = Some(budget.clone());
+        (self, budget)
     }
 
     pub(crate) fn length(&self) -> u64 {
@@ -87,16 +145,30 @@ impl<Device: ReadAt> Read for Source<Device> {
         if wanted.is_empty() {
             return Ok(0);
         }
-        loop {
-            match self.device.read_at(wanted, self.position) {
-                Ok(read) => {
-                    self.position += read as u64;
-                    return Ok(read);
-                }
-                // Symphonia retries an interrupted read on only some of its paths
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(self.failure.record(&error)),
-            }
+        if let Some(budget) = &self.budget {
+            budget.admit(wanted.len())?;
+        }
+        let read = read_device(&self.device, wanted, self.position, &self.failure)?;
+        self.position += read as u64;
+        if let Some(budget) = &self.budget {
+            budget.spend(read);
+        }
+        Ok(read)
+    }
+}
+
+fn read_device(
+    device: &impl ReadAt,
+    wanted: &mut [u8],
+    position: u64,
+    failure: &ReadFailure,
+) -> io::Result<usize> {
+    loop {
+        match device.read_at(wanted, position) {
+            Ok(read) => return Ok(read),
+            // Symphonia retries an interrupted read on only some of its paths
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(failure.record(&error)),
         }
     }
 }
@@ -229,6 +301,29 @@ pub(super) mod tests {
         assert_eq!(source.byte_len(), Some(3));
         source.seek(SeekFrom::Start(4)).unwrap();
         assert_eq!(source.read(&mut [0; 2]).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_read_past_the_budget_is_refused_for_good() {
+        let (mut source, budget) = source(&[7; 10]).limited(4);
+        source.read_exact(&mut [0; 4]).unwrap();
+        budget.renew();
+        source.read_exact(&mut [0; 3]).unwrap();
+        assert!(!budget.exceeded());
+        assert!(source.read(&mut [0; 2]).is_err());
+        assert!(budget.exceeded());
+        budget.renew();
+        assert!(source.read(&mut [0; 1]).is_err());
+        assert!(budget.exceeded());
+        assert!(source.failure.check().is_ok());
+    }
+
+    #[test]
+    fn the_end_of_the_file_costs_no_budget() {
+        let (mut source, budget) = source(&[7; 4]).limited(4);
+        source.read_exact(&mut [0; 4]).unwrap();
+        assert_eq!(source.read(&mut [0; 9]).unwrap(), 0);
+        assert!(!budget.exceeded());
     }
 
     #[test]

@@ -12,6 +12,7 @@ pub mod ebu;
 mod flac;
 mod id3;
 mod mp4;
+mod ogg;
 mod pcm;
 mod signal;
 mod wav;
@@ -29,6 +30,25 @@ pub fn wav_f32(signal: &Signal) -> Result<Vec<u8>, Error> {
 
 pub fn wav_s16(signal: &Signal) -> Result<Vec<u8>, Error> {
     wav::riff(&signal.quantize(16)?, wav::Header::Plain)
+}
+
+pub fn wav_claiming_16_bits(
+    signal: &Signal,
+    stored_bits: u16,
+    container_bits: u16,
+) -> Result<Vec<u8>, Error> {
+    let mut pcm = signal.quantize(stored_bits)?;
+    if let Samples::Int { bits, values } = &mut pcm.samples {
+        for value in values {
+            *value <<= container_bits - stored_bits;
+        }
+        *bits = container_bits;
+    }
+    wav::riff(&pcm, wav::Header::ExtensibleClaiming(16))
+}
+
+pub fn wav_f64(signal: &Signal) -> Result<Vec<u8>, Error> {
+    wav::riff(&signal.to_f64(), wav::Header::Plain)
 }
 
 pub fn caf_alac_s24_claiming_16(signal: &Signal) -> Result<Vec<u8>, Error> {

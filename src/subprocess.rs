@@ -166,6 +166,9 @@ pub(crate) fn run(program: &str, args: &[String]) -> io::Result<Finished> {
 
 pub(crate) fn version(program: &str, flag: &str) -> io::Result<String> {
     let finished = run(program, &[flag.to_owned()])?;
+    if !finished.succeeded() {
+        return Err(finished.failure(program));
+    }
     let text = String::from_utf8_lossy(&finished.stdout).into_owned() + &finished.stderr;
     let line = text.lines().next().unwrap_or_default();
     Ok(line
@@ -202,6 +205,16 @@ mod tests {
         let missing = fake_ffmpeg::directory().join("no-such-analyzer");
         let error = version(&missing.to_string_lossy(), "-version").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+    }
+
+    #[test]
+    fn a_program_that_exits_badly_has_no_version() {
+        for (mode, expected) in [("exit", Class::Internal), ("killed", Class::Host)] {
+            let (program, _) = fake(mode);
+            let version = version(&program.to_string_lossy(), "-version");
+            let class = version.as_ref().err().map(fault::class);
+            assert_eq!(class, Some(expected), "{mode}: {version:?}");
+        }
     }
 
     #[test]

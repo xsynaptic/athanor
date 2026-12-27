@@ -27,6 +27,8 @@ use loudness::{Absence, Loudness, Meter, Reading};
 use musical::{Bpm, Key};
 
 const FPCALC: &str = "fpcalc";
+// fpcalc words this differently for very short audio, below about 64 frames
+const TOO_SHORT: [&str; 2] = ["Empty fingerprint", "Not enough audio data"];
 const NEAR_SILENT_DBFS: f64 = -60.0;
 const CLIP_RUN: u32 = 3;
 // Audibility follows density; an estimate, not yet checked by ear
@@ -318,7 +320,10 @@ fn fingerprint_reading(
 ) -> io::Result<Fingerprint> {
     let analyzer = subprocess::version(FPCALC, "-version")?;
     let recipe = recipe::of(policy)?;
-    if !finished.succeeded() && finished.stderr.contains("Empty fingerprint") {
+    let too_short = TOO_SHORT
+        .iter()
+        .any(|message| finished.stderr.contains(message));
+    if !finished.succeeded() && too_short {
         return Ok(Fingerprint::Absent {
             recipe,
             analyzer,

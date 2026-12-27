@@ -18,6 +18,7 @@ const SUBTYPE_GUID_TAIL: [u8; 14] = [
 pub(crate) enum Header {
     Plain,
     Extensible,
+    ExtensibleClaiming(u16),
 }
 
 pub(crate) fn riff(pcm: &Pcm, header: Header) -> Result<Vec<u8>, Error> {
@@ -109,13 +110,17 @@ fn fmt_chunk(pcm: &Pcm, header: Header) -> Result<Vec<u8>, Error> {
         FORMAT_PCM
     };
     let block_align = pcm.block_align();
+    let valid_bits = match header {
+        Header::Plain | Header::Extensible => pcm.bits(),
+        Header::ExtensibleClaiming(bits) => bits,
+    };
     let byte_rate = pcm.sample_rate * u32::from(block_align);
 
     let mut fmt = Vec::with_capacity(40);
     fmt.extend(
         match header {
             Header::Plain => tag,
-            Header::Extensible => FORMAT_EXTENSIBLE,
+            Header::Extensible | Header::ExtensibleClaiming(_) => FORMAT_EXTENSIBLE,
         }
         .to_le_bytes(),
     );
@@ -128,9 +133,9 @@ fn fmt_chunk(pcm: &Pcm, header: Header) -> Result<Vec<u8>, Error> {
     match header {
         Header::Plain if tag == FORMAT_PCM => {}
         Header::Plain => fmt.extend(0_u16.to_le_bytes()),
-        Header::Extensible => {
+        Header::Extensible | Header::ExtensibleClaiming(_) => {
             fmt.extend(22_u16.to_le_bytes());
-            fmt.extend(pcm.bits().to_le_bytes());
+            fmt.extend(valid_bits.to_le_bytes());
             fmt.extend(channel_mask(pcm.channels)?.to_le_bytes());
             fmt.extend(tag.to_le_bytes());
             fmt.extend(SUBTYPE_GUID_TAIL);

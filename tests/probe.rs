@@ -1,3 +1,6 @@
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::ops::Range;
 use std::path::PathBuf;
 
 use athanor::notice::{RefusalCode, WarningCode};
@@ -231,15 +234,16 @@ fn alac_depth_is_the_cookie_s_not_the_caf_description_s() {
     assert_eq!(probed.report.bits_per_sample, Some(24));
 }
 
+// The walk takes about 38 ms of CPU and the plain file 0.4 ms. Many more chunks would hit the read limit first
 #[test]
 fn a_header_walk_that_spends_the_budget_refuses_as_decode_too_slow() {
     let mut tight = policy::DEFAULT;
-    tight.decode_budget.grace_cpu_seconds = 0.005;
+    tight.decode_budget.grace_cpu_seconds = 0.015;
     let signal = Signal::sine(44_100, 4_410, &[997.0, 1499.0], -3.0);
     let plain = fixture_gen::caf_s16_after_unknown_chunks(&signal, 0).unwrap();
     let probed = probe_bytes("probe-budget", "plain.caf", &plain, &tight);
     assert_eq!(refusal_code(&probed), None);
-    let walked = fixture_gen::caf_s16_after_unknown_chunks(&signal, 1_000_000).unwrap();
+    let walked = fixture_gen::caf_s16_after_unknown_chunks(&signal, 2_500_000).unwrap();
     let probed = probe_bytes("probe-budget", "unknown-chunks.caf", &walked, &tight);
     assert_eq!(refusal_code(&probed), Some(RefusalCode::DecodeTooSlow));
 }
@@ -277,5 +281,223 @@ fn a_chunk_offset_past_any_file_s_end_is_refused_as_truncated() {
             "{name}: {:?}",
             probed.verdict
         );
+    }
+}
+
+#[test]
+fn an_absurd_float_peak_is_refused_as_corrupt() {
+    for (name, peak, expected) in [
+        ("unscaled.wav", 2_147_483_648.0, None),
+        ("under-200-dbfs.wav", 9.9e9, None),
+        ("over-200-dbfs.wav", 1.1e10, Some(RefusalCode::Corrupt)),
+        ("stray-1e30.wav", 1e30, Some(RefusalCode::Corrupt)),
+        ("loud-1e306.wav", 1e306, Some(RefusalCode::Corrupt)),
+    ] {
+        let mut signal = Signal::sine(48_000, 4_800, &[997.0, 1499.0], -3.0);
+        signal.values[2_400] = peak;
+        let bytes = fixture_gen::wav_f64(&signal).unwrap();
+        let probed = probe_bytes("probe-bytes", name, &bytes, &policy::DEFAULT);
+        assert_eq!(refusal_code(&probed), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_chained_ogg_flac_is_refused() {
+    let mut bytes = fixture_gen::build("ogg-flac-s16.oga").unwrap().bytes;
+    bytes.extend_from_within(..);
+    let probed = probe_bytes("probe-bytes", "chained.oga", &bytes, &policy::DEFAULT);
+    assert_eq!(refusal_code(&probed), Some(RefusalCode::Corrupt));
+}
+
+const MIB: usize = 1 << 20;
+const READ_LIMIT_DETAIL: &str = "one step of reading the file took more than 32 MiB";
+
+// STREAMINFO ends at byte 42 and flacenc marks it as the last block, so that flag has to move to the final picture or Symphonia never reads them
+fn flac_with_pictures(sizes: &[usize]) -> Vec<u8> {
+    let mut bytes = fixture_gen::build("flac-s16.flac").unwrap().bytes;
+    bytes[4] &= 0x7f;
+    let mut blocks = Vec::new();
+    for (index, size) in sizes.iter().enumerate() {
+        let mut picture = 3_u32.to_be_bytes().to_vec();
+        picture.extend(10_u32.to_be_bytes());
+        picture.extend(b"image/jpeg");
+        picture.extend([0; 20]);
+        picture.extend(u32::try_from(*size).unwrap().to_be_bytes());
+        picture.resize(picture.len() + size, 0);
+        let last = index + 1 == sizes.len();
+        blocks.push(if last { 0x86 } else { 6 });
+        blocks.extend(&u32::try_from(picture.len()).unwrap().to_be_bytes()[1..]);
+        blocks.extend(picture);
+    }
+    bytes.splice(42..42, blocks);
+    bytes
+}
+
+fn wav_with_comment(size: usize) -> Vec<u8> {
+    let mut bytes = fixture_gen::build("wav-s16.wav").unwrap().bytes;
+    let mut list = b"LIST".to_vec();
+    list.extend(u32::try_from(size + 12).unwrap().to_le_bytes());
+    list.extend(b"INFOICMT");
+    list.extend(u32::try_from(size).unwrap().to_le_bytes());
+    list.resize(list.len() + size, b' ');
+    bytes.splice(12..12, list);
+    let riff = u32::try_from(bytes.len() - 8).unwrap();
+    bytes[4..8].copy_from_slice(&riff.to_le_bytes());
+    bytes
+}
+
+fn assert_over_the_read_limit(name: &str, probed: &Probed) {
+    let Verdict::Refused { refusal } = &probed.verdict else {
+        panic!("{name}: accepted");
+    };
+    assert_eq!(refusal.code, RefusalCode::UnsupportedFormat, "{name}");
+    assert_eq!(refusal.detail, READ_LIMIT_DETAIL, "{name}");
+}
+
+#[test]
+fn a_header_that_reads_past_the_limit_is_refused_as_unsupported() {
+    for (name, bytes) in [
+        ("pictures-36-mib.flac", flac_with_pictures(&[12 * MIB; 3])),
+        ("comment-40-mib.wav", wav_with_comment(40 * MIB)),
+    ] {
+        let probed = probe_bytes("probe-read-limit", name, &bytes, &policy::DEFAULT);
+        assert_over_the_read_limit(name, &probed);
+        assert_eq!(
+            probed.report.container, None,
+            "{name}: refused after the open"
+        );
+    }
+}
+
+#[test]
+fn a_large_picture_under_the_read_limit_passes() {
+    let bytes = flac_with_pictures(&[15 * MIB]);
+    let probed = probe_bytes("probe-read-limit", "picture.flac", &bytes, &policy::DEFAULT);
+    assert_eq!(refusal_code(&probed), None, "{:?}", probed.verdict);
+    assert_eq!(probed.report.md5, Md5::Match);
+}
+
+// Byte 40 is where a CAF's description gives its frames per packet
+#[test]
+fn a_packet_length_no_decoder_should_allocate_is_refused_as_unsupported() {
+    let mut bytes = fixture_gen::build("caf-s24.caf").unwrap().bytes;
+    bytes[40..44].copy_from_slice(&0x6e00_0001_u32.to_be_bytes());
+    let probed = probe_bytes("probe-bytes", "packet.caf", &bytes, &policy::DEFAULT);
+    let Verdict::Refused { refusal } = &probed.verdict else {
+        panic!("accepted");
+    };
+    assert_eq!(refusal.code, RefusalCode::UnsupportedFormat);
+    assert_eq!(refusal.detail, "claims 1845493761 frames in one packet");
+}
+
+fn atom(kind: [u8; 4], payload: &[u8]) -> Vec<u8> {
+    let mut atom = u32::try_from(payload.len() + 8)
+        .unwrap()
+        .to_be_bytes()
+        .to_vec();
+    atom.extend(kind);
+    atom.extend(payload);
+    atom
+}
+
+// `mvex` in the `moov` is what lets fragments follow, and the chunk offset moves with the bytes it adds
+fn fragmentable(m4a: &[u8]) -> Vec<u8> {
+    let trex = [0, 1, 1, 4096, 0, 0].map(u32::to_be_bytes).concat();
+    let mvex = atom(*b"mvex", &atom(*b"trex", &trex));
+    let mut bytes = m4a.to_vec();
+    let find = |kind: &[u8; 4]| m4a.windows(4).position(|window| window == kind).unwrap();
+    for at in [find(b"moov") - 4, find(b"stco") + 12] {
+        let value = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        let moved = value + u32::try_from(mvex.len()).unwrap();
+        bytes[at..at + 4].copy_from_slice(&moved.to_be_bytes());
+    }
+    let mdat = find(b"mdat") - 4;
+    bytes.splice(mdat..mdat, mvex);
+    bytes
+}
+
+fn fragment(m4a: &[u8], sequence: u32, padding: usize) -> Vec<u8> {
+    let packet_size = u32::from_be_bytes(m4a[stsz_entry(m4a, 0)].try_into().unwrap());
+    let data = m4a.windows(4).position(|window| window == b"mdat").unwrap() + 4;
+    let packet = &m4a[data..data + packet_size as usize];
+    let empty_run = atom(*b"trun", &[0; 8]);
+    let mut other_track = atom(*b"tfhd", &[0_u32, 9].map(u32::to_be_bytes).concat());
+    other_track.extend(empty_run.repeat(padding / empty_run.len()));
+    let moof = |offset: u32| {
+        let run = [0x0000_0201, 1, offset, packet_size].map(u32::to_be_bytes);
+        let track = [
+            atom(
+                *b"tfhd",
+                &[0x0002_0000_u32, 1].map(u32::to_be_bytes).concat(),
+            ),
+            atom(*b"trun", &run.concat()),
+        ];
+        let mut parts = atom(*b"mfhd", &[0, sequence].map(u32::to_be_bytes).concat());
+        parts.extend(atom(*b"traf", &track.concat()));
+        if padding > 0 {
+            parts.extend(atom(*b"traf", &other_track));
+        }
+        atom(*b"moof", &parts)
+    };
+    let length = u32::try_from(moof(0).len()).unwrap();
+    [moof(length + 8), atom(*b"mdat", packet)].concat()
+}
+
+#[test]
+fn fragment_headers_count_together_against_the_read_limit() {
+    let m4a = fragmentable(&fixture_gen::build("alac-s16.m4a").unwrap().bytes);
+    let whole = fixture_gen::build("alac-s16.m4a").unwrap().pcm.frames() as u64;
+    for (name, padding, refused) in [
+        ("fragments.m4a", 0, false),
+        ("fragments-6-mib.m4a", 2 * MIB, false),
+        ("fragments-36-mib.m4a", 12 * MIB, true),
+    ] {
+        let mut bytes = m4a.clone();
+        for sequence in 1..=3 {
+            bytes.extend(fragment(&m4a, sequence, padding));
+        }
+        let probed = probe_bytes("probe-read-limit", name, &bytes, &policy::DEFAULT);
+        if refused {
+            let Verdict::Refused { refusal } = &probed.verdict else {
+                panic!("{name}: accepted");
+            };
+            assert_eq!(refusal.code, RefusalCode::UnsupportedFormat, "{name}");
+            continue;
+        }
+        assert_eq!(refusal_code(&probed), None, "{name}: {:?}", probed.verdict);
+        assert_eq!(probed.report.decoded_frames, whole + 3 * 4096, "{name}");
+    }
+}
+
+fn stsz_entry(m4a: &[u8], index: usize) -> Range<usize> {
+    let kind = m4a.windows(4).position(|window| window == b"stsz").unwrap();
+    let at = kind + 16 + 4 * index;
+    at..at + 4
+}
+
+// The file is sparse, so the 1.5 GB the sample claims can really be read without using disk space
+#[test]
+fn a_sample_past_the_read_limit_is_refused_as_unsupported() {
+    let claimed = 1_500_000_000_u32;
+    for (name, index) in [("first-sample.m4a", 0), ("third-sample.m4a", 2)] {
+        let mut bytes = fixture_gen::build("alac-s16.m4a").unwrap().bytes;
+        let entry = stsz_entry(&bytes, index);
+        bytes[entry].copy_from_slice(&claimed.to_be_bytes());
+        let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("probe-read-limit");
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join(name);
+        let mut file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(&bytes).unwrap();
+        file.set_len(u64::from(claimed) + bytes.len() as u64)
+            .unwrap();
+        let probed = athanor::probe::probe(&path, &policy::DEFAULT).unwrap();
+        assert_over_the_read_limit(name, &probed);
+        assert_eq!(probed.report.decoded_frames, 4096 * index as u64, "{name}");
+        assert_eq!(probed.report.md5, Md5::NotApplicable, "{name}");
     }
 }

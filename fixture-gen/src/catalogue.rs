@@ -15,6 +15,7 @@ const CLAIMED_SECONDS: f64 = 10.0 * 60.0 * 60.0;
 const SHORT_TAIL_FRAMES: usize = 2_000;
 const STEREO_FREQUENCIES: [f64; 2] = [997.0, 1499.0];
 const PEAK_DBFS: f64 = -3.0;
+const OVER_PEAK_DBFS: f64 = 3.0;
 
 pub struct Fixture {
     pub name: &'static str,
@@ -52,6 +53,7 @@ enum Container {
     WavAlaw,
     Aiff(AiffContainer),
     Flac,
+    OggFlac,
     M4a(Encoding),
     CafLpcm,
     CafAlac(Encoding),
@@ -67,6 +69,7 @@ enum Format {
 #[derive(Clone, Copy)]
 enum Content {
     Sine,
+    OverSine,
     Silence,
     ClippedSquare,
     DcOffset,
@@ -236,6 +239,26 @@ const SPECS: &[Spec] = &[
         spec("dc-offset.flac", Container::Flac, S16),
         Content::DcOffset,
     ),
+    // The 48 kHz square wave never passes full scale itself, but resampling it to 44.1 kHz does
+    with_content(
+        spec("wav-f32-over.wav", WAV, Format::F32),
+        Content::OverSine,
+    ),
+    with_content(
+        at_rate(spec("wav-f32-over-48k.wav", WAV, Format::F32), 48_000),
+        Content::OverSine,
+    ),
+    with_content(
+        at_rate(spec("wav-s16-hot-48k.wav", WAV, S16), 48_000),
+        Content::ClippedSquare,
+    ),
+    spec("ogg-flac-s16.oga", Container::OggFlac, S16),
+    spec("ogg-flac-s24.oga", Container::OggFlac, S24),
+    mono(spec("ogg-flac-mono-s16.oga", Container::OggFlac, S16)),
+    altered(
+        spec("ogg-flac-truncated.oga", Container::OggFlac, S16),
+        Alteration::Truncate,
+    ),
     flagged(spec("wav-u8.wav", WAV, U8), "bit_depth_too_low"),
     flagged(
         with_content(
@@ -335,6 +358,7 @@ impl Spec {
                 };
                 flac::flac(&pcm, total_frames, md5)?
             }
+            Container::OggFlac => flac::ogg_flac(&pcm)?,
             Container::M4a(encoding) => mp4::m4a(&pcm, &alac::alac(&pcm, encoding)?)?,
             Container::CafLpcm => caf::caf_lpcm(&pcm)?,
             Container::CafAlac(encoding) => caf::caf_alac(&pcm, &alac::alac(&pcm, encoding)?)?,
@@ -398,11 +422,16 @@ impl Spec {
     fn pcm(&self) -> Result<Pcm, Error> {
         let frames = seconds_to_frames(self.sample_rate, SECONDS);
         let signal = match self.content {
-            Content::Sine => {
+            Content::Sine | Content::OverSine => {
+                let peak = if matches!(self.content, Content::OverSine) {
+                    OVER_PEAK_DBFS
+                } else {
+                    PEAK_DBFS
+                };
                 let frequencies = STEREO_FREQUENCIES
                     .get(..usize::from(self.channels))
                     .ok_or("sine fixtures are mono or stereo")?;
-                Signal::sine(self.sample_rate, frames, frequencies, PEAK_DBFS)
+                Signal::sine(self.sample_rate, frames, frequencies, peak)
             }
             Content::Silence => Signal::silence(self.sample_rate, self.channels, frames),
             Content::ClippedSquare => {

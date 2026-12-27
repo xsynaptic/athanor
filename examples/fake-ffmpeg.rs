@@ -25,10 +25,6 @@ fn main() -> ExitCode {
     let mut arguments = env::args();
     let invoked = arguments.next().unwrap_or_default();
     let options: Vec<String> = arguments.collect();
-    if options.first().map(String::as_str) == Some("-version") {
-        println!("ffmpeg version fake");
-        return ExitCode::SUCCESS;
-    }
     if let Some(started) = env::var_os(STARTED) {
         fs::write(started, b"").unwrap_or_else(|error| eprintln!("fake: {error}"));
     }
@@ -37,6 +33,10 @@ fn main() -> ExitCode {
         .file_name()
         .and_then(|name| name.to_str()?.strip_prefix("ffmpeg-"))
         .map(str::to_owned);
+    if named.is_none() && options.first().map(String::as_str) == Some("-version") {
+        println!("ffmpeg version fake");
+        return ExitCode::SUCCESS;
+    }
     let mode = named.unwrap_or_else(|| env::var(MODE).unwrap_or_default());
     match mode.as_str() {
         "exit" => {

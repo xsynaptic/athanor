@@ -6,13 +6,14 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::base;
 use crate::caller;
 use crate::decode::{self, Halt, Header, Samples, Source};
 pub use crate::decode::{SampleFormat, Stop, Unopened};
 use crate::measure::loudness::{Absence, Reading};
 use crate::notice::{Notice, Refusal, RefusalCode, Warning, WarningCode};
 use crate::output::hex;
-use crate::policy::{DecodeBudget, Policy};
+use crate::policy::{BasePolicy, DecodeBudget, Policy};
 
 const MIN_SAMPLE_RATE: u32 = 44_100;
 const MAX_SAMPLE_RATE: u32 = 192_000;
@@ -20,6 +21,8 @@ const MIN_BITS: u32 = 16;
 const MAX_CHANNELS: usize = 2;
 const MAX_SECONDS: u64 = 12 * 3600;
 const MAX_BYTES: u64 = 4 << 30;
+// A float file holding unscaled 32-bit integers peaks at +187 dBFS and converts fine, so the limit sits just above that
+const MAX_PEAK_DBFS: f64 = 200.0;
 
 // What the upload is, as read; `classify` alone turns these facts into a verdict
 #[derive(Serialize, JsonSchema, Default, Clone, Debug)]
@@ -39,9 +42,17 @@ pub struct Report {
     // Each sample little-endian as decoded: integers at the top of an `i32`, floats at their own width
     pub pcm_sha256: Option<String>,
     pub stopped_by: Option<Stop>,
+    // This stays out of the manifest because callers pin its schema
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) over_read_limit: bool,
     // Bytes past the last whole FLAC frame; a cut frame leaves some, a clean short tail none
     pub trailing_bytes: Option<u64>,
     pub peak_dbfs: Option<Reading>,
+    // The header can claim 16 bits while the samples use more, so this is read from the samples
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) exceeds_16_bits: bool,
     pub decode_seconds: f64,
     pub decode_cpu_seconds: f64,
 }
@@ -79,13 +90,13 @@ pub fn probe(path: &Path, policy: &Policy) -> io::Result<Probed> {
         ..Report::default()
     };
     if report.bytes > MAX_BYTES {
-        let verdict = classify(&report);
+        let verdict = classify(&report, &policy.base);
         return Ok(Probed { report, verdict });
     }
     let started = Instant::now();
     decode(path, &mut report, &policy.decode_budget)?;
     report.decode_seconds = started.elapsed().as_secs_f64();
-    let verdict = classify(&report);
+    let verdict = classify(&report, &policy.base);
     Ok(Probed { report, verdict })
 }
 
@@ -114,6 +125,7 @@ struct Pcm {
     hasher: Sha256,
     bytes: Vec<u8>,
     peak: f64,
+    exceeds_16_bits: bool,
     non_finite: bool,
 }
 
@@ -125,6 +137,7 @@ impl Pcm {
                 for sample in *ints {
                     self.bytes.extend_from_slice(&sample.to_le_bytes());
                     self.peak = self.peak.max(f64::from(*sample).abs() / 2_147_483_648.0);
+                    self.exceeds_16_bits |= sample & 0xffff != 0;
                 }
             }
             Samples::Float(floats) => {
@@ -175,6 +188,13 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
                 report.stopped_by = Some(stop);
                 break;
             }
+            Err(Halt::ReadLimit) => {
+                report.over_read_limit = true;
+                report.stopped_by = Some(Stop::DecodeError {
+                    detail: decode::over_read_limit(),
+                });
+                break;
+            }
             Err(Halt::Failed(error)) => return Err(error),
         };
         report.sample_rate = Some(chunk.spec.rate);
@@ -204,9 +224,10 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
             report.stopped_by = Some(stop);
             return Ok(());
         }
-        Err(Halt::Failed(error)) => return Err(error),
+        Err(halt @ (Halt::Failed(_) | Halt::ReadLimit)) => return Err(halt.into()),
     };
-    let cut_short = report.stopped_by.as_ref().is_some_and(Stop::is_the_tool_s);
+    let cut_short =
+        report.over_read_limit || report.stopped_by.as_ref().is_some_and(Stop::is_the_tool_s);
     report.md5 = match finished.md5 {
         Some(true) => Md5::Match,
         Some(false) if cut_short => Md5::NotApplicable,
@@ -214,6 +235,7 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
         None if is_flac => Md5::Absent,
         None => Md5::NotApplicable,
     };
+    report.exceeds_16_bits = pcm.exceeds_16_bits;
     report.pcm_sha256 = Some(hex(&pcm.hasher.finalize()));
     // A non-finite sample leaves no peak to report, and an infinite one would not serialize
     if !pcm.non_finite {
@@ -236,25 +258,11 @@ fn decode(path: &Path, report: &mut Report, budget: &DecodeBudget) -> io::Result
 
 // Symphonia keeps the first frame's offset private, so the metadata blocks are walked here
 fn flac_frames_offset(file: &mut (impl Read + Seek)) -> io::Result<Option<u64>> {
-    let mut offset = 0_u64;
-    let mut head = [0_u8; 10];
-    loop {
-        file.seek(SeekFrom::Start(offset))?;
-        if !filled(file, &mut head)? {
-            return Ok(None);
-        }
-        if head.starts_with(b"fLaC") {
-            break;
-        }
-        if !head.starts_with(b"ID3") {
-            return Ok(None);
-        }
-        let [.., flags, size_0, size_1, size_2, size_3] = head;
-        let size = [size_0, size_1, size_2, size_3]
-            .iter()
-            .fold(0_u64, |size, byte| (size << 7) | u64::from(byte & 0x7f));
-        let footer = if flags & 0x10 == 0 { 0 } else { 10 };
-        offset += 10 + size + footer;
+    let mut offset = decode::past_id3v2(file)?;
+    file.seek(SeekFrom::Start(offset))?;
+    let mut marker = [0_u8; 4];
+    if !filled(file, &mut marker)? || marker != *b"fLaC" {
+        return Ok(None);
     }
     offset += 4;
     let mut block = [0_u8; 4];
@@ -279,8 +287,8 @@ fn filled(file: &mut impl Read, buffer: &mut [u8]) -> io::Result<bool> {
     }
 }
 
-fn classify(report: &Report) -> Verdict {
-    if let Some(refusal) = refusal(report) {
+fn classify(report: &Report, policy: &BasePolicy) -> Verdict {
+    if let Some(refusal) = refusal(report, policy) {
         return Verdict::Refused { refusal };
     }
     let mut warnings = Vec::new();
@@ -403,6 +411,9 @@ fn stop_refusal(stop: &Stop, report: &Report) -> Refusal {
         ),
         Stop::EndOfFile { detail } => Notice::new(RefusalCode::Truncated, detail.clone()),
         Stop::NonFiniteSample => Notice::new(RefusalCode::Corrupt, "non-finite float sample"),
+        Stop::DecodeError { detail } if report.over_read_limit => {
+            Notice::new(RefusalCode::UnsupportedFormat, detail.clone())
+        }
         Stop::DecodeError { detail } => Notice::new(RefusalCode::Corrupt, detail.clone()),
         Stop::Panicked { detail } => {
             Notice::new(RefusalCode::Corrupt, format!("decoder panicked: {detail}"))
@@ -410,7 +421,7 @@ fn stop_refusal(stop: &Stop, report: &Report) -> Refusal {
     }
 }
 
-fn refusal(report: &Report) -> Option<Refusal> {
+fn refusal(report: &Report, policy: &BasePolicy) -> Option<Refusal> {
     if report.bytes > MAX_BYTES {
         return Some(Notice::new(
             RefusalCode::TooLarge,
@@ -447,12 +458,35 @@ fn refusal(report: &Report) -> Option<Refusal> {
     if report.decoded_frames == 0 {
         return Some(Notice::new(RefusalCode::Empty, "no decoded frames"));
     }
-    None
+    if let Some(peak) = report.peak_dbfs.and_then(Reading::value)
+        && peak > MAX_PEAK_DBFS
+    {
+        return Some(Notice::new(
+            RefusalCode::Corrupt,
+            format!("peak of {peak:+.0} dBFS"),
+        ));
+    }
+    empty_base_refusal(report, policy)
+}
+
+fn empty_base_refusal(report: &Report, policy: &BasePolicy) -> Option<Refusal> {
+    let rate = report.sample_rate?;
+    if base::keeps_a_frame(report.decoded_frames, rate, policy) {
+        return None;
+    }
+    Some(Notice::new(
+        RefusalCode::Empty,
+        format!(
+            "{} frames at {rate} Hz leave none at {} Hz",
+            report.decoded_frames, policy.sample_rate
+        ),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::DEFAULT;
 
     const RATE: u32 = 44_100;
 
@@ -719,6 +753,15 @@ mod tests {
                 Err(Corrupt),
             ),
             (
+                "a read past the limit",
+                Report {
+                    stopped_by: Some(decode_error()),
+                    over_read_limit: true,
+                    ..accepted()
+                },
+                Err(UnsupportedFormat),
+            ),
+            (
                 "a decoder that panicked",
                 Report {
                     stopped_by: Some(Stop::Panicked {
@@ -791,6 +834,44 @@ mod tests {
                     ..accepted()
                 },
                 Err(Empty),
+            ),
+            (
+                "a peak no gain can save",
+                Report {
+                    peak_dbfs: Some(Reading::Value { value: 200.1 }),
+                    sample_format: Some(SampleFormat::F64),
+                    ..accepted()
+                },
+                Err(Corrupt),
+            ),
+            (
+                "the highest peak",
+                Report {
+                    peak_dbfs: Some(Reading::Value { value: 200.0 }),
+                    sample_format: Some(SampleFormat::F64),
+                    ..accepted()
+                },
+                Ok(&[]),
+            ),
+            (
+                "too few frames to leave one in the base",
+                Report {
+                    sample_rate: Some(MAX_SAMPLE_RATE),
+                    claimed_frames: Some(2),
+                    decoded_frames: 2,
+                    ..accepted()
+                },
+                Err(Empty),
+            ),
+            (
+                "just enough frames to leave one in the base",
+                Report {
+                    sample_rate: Some(MAX_SAMPLE_RATE),
+                    claimed_frames: Some(3),
+                    decoded_frames: 3,
+                    ..accepted()
+                },
+                Ok(&[]),
             ),
             (
                 "more decoded than claimed",
@@ -944,7 +1025,7 @@ mod tests {
     #[test]
     fn classify_gives_each_report_its_code_in_rule_order() {
         for (name, report, expected) in cases() {
-            let outcome = match classify(&report) {
+            let outcome = match classify(&report, &DEFAULT.base) {
                 Verdict::Accepted { warnings } => Ok(warnings
                     .iter()
                     .map(|warning| warning.code)

@@ -25,6 +25,7 @@ const WORKERS: usize = 4;
 const EBU_RATE: u32 = 44_100;
 const LOUDNESS_TOLERANCE_LU: f64 = 0.1;
 const SAMPLE_PEAK_TOLERANCE_DB: f64 = 0.1;
+const HEADROOM_DB: f64 = 0.1;
 const BPM_TOLERANCE: f64 = 0.01;
 const DRIFT_TOLERANCE_BPM: f64 = 0.1;
 // 48 kHz over 44.1 kHz
@@ -365,16 +366,29 @@ fn loudness_and_sample_peak_follow_each_signal() {
         meter.add(&interleaved(&fixture.pcm.samples)).unwrap();
         let loudness = &ingested.manifest["measurements"]["loudness"];
         let name = &ingested.name;
+        let gain = ingested.manifest["base"]["gain_db"].as_f64();
+        let sample_peak = match gain {
+            Some(_) => Reading::Value {
+                value: -HEADROOM_DB,
+            },
+            None => meter.sample_peak(),
+        };
+        let integrated = match meter.integrated() {
+            Reading::Value { value } => Reading::Value {
+                value: value + gain.unwrap_or(0.0),
+            },
+            absent @ Reading::Absent { .. } => absent,
+        };
         assert_near(
             &format!("{name} integrated"),
             reading(&loudness["integrated_lufs"]),
-            meter.integrated(),
+            integrated,
             LOUDNESS_TOLERANCE_LU,
         );
         assert_near(
             &format!("{name} sample peak"),
             reading(&loudness["sample_peak_dbfs"]),
-            meter.sample_peak(),
+            sample_peak,
             SAMPLE_PEAK_TOLERANCE_DB,
         );
         checked += 1;
@@ -406,6 +420,124 @@ fn true_peak_meets_tech_3341_cases_15_to_23() {
             ebu::TRUE_PEAK_ABOVE_DB,
             ebu::TRUE_PEAK_BELOW_DB
         );
+    }
+}
+
+#[test]
+#[ignore = "needs the toolbox's pinned tools; cargo xtask test-full runs it"]
+fn the_gain_is_cut_only_when_a_peak_passes_full_scale() {
+    let over = ["wav-f32-over.wav", "wav-f32-over-48k.wav"];
+    let mut cut = Vec::new();
+    for ingested in ingested() {
+        let name = ingested.name.as_str();
+        let base = &ingested.manifest["base"];
+        let warned = codes(&ingested.manifest).contains(&"gain_reduced");
+        assert_eq!(warned, base["gain_db"].is_number(), "{name}");
+        let Some(gain) = base["gain_db"].as_f64() else {
+            continue;
+        };
+        if over.contains(&name) {
+            assert!((gain + 3.1).abs() < 0.01, "{name}: {gain} dB");
+        }
+        assert!(gain < -HEADROOM_DB, "{name}: {gain} dB");
+        cut.push(name);
+    }
+    assert_eq!(cut, [over[0], over[1], "wav-s16-hot-48k.wav"]);
+}
+
+fn codes(manifest: &Value) -> Vec<&str> {
+    manifest["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|warning| warning["code"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+#[ignore = "needs the toolbox's pinned tools; cargo xtask test-full runs it"]
+fn a_claimed_depth_passes_through_only_when_the_samples_keep_to_it() {
+    let signal = Signal::sine(EBU_RATE, 44_100, &[997.0, 1499.0], -3.0);
+    for (name, stored, container) in [
+        ("clean-24.wav", 16, 24),
+        ("clean-32.wav", 16, 32),
+        ("dirty-24.wav", 24, 24),
+        ("dirty-32.wav", 32, 32),
+    ] {
+        let directory = scratch(name);
+        let bytes = fixture_gen::wav_claiming_16_bits(&signal, stored, container).unwrap();
+        let upload = write(&directory, name, &bytes);
+        let manifest = ingest(&upload, &directory.join("out"));
+        let clean = stored == 16;
+        assert_eq!(manifest["base"]["passthrough"], clean, "{name}");
+        assert_eq!(manifest["original_redundant"], clean, "{name}");
+        let reduced = manifest["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|warning| warning["code"] == "resolution_reduced")
+            .map(|warning| warning["detail"].as_str().unwrap());
+        let expected = "over 16-bit 44100 Hz to 16-bit 44100 Hz";
+        assert_eq!(reduced, (!clean).then_some(expected), "{name}");
+    }
+}
+
+#[test]
+#[ignore = "needs the toolbox's pinned tools; cargo xtask test-full runs it"]
+fn a_float_file_of_unscaled_integers_makes_a_base_at_full_scale() {
+    for rate in [44_100, 48_000] {
+        let name = format!("unscaled-{rate}.wav");
+        let directory = scratch(&name);
+        let mut signal = Signal::sine(rate, 44_100, &[997.0, 1499.0], 0.0);
+        for value in &mut signal.values {
+            *value *= 2_147_483_648.0;
+        }
+        let upload = write(&directory, &name, &fixture_gen::wav_f64(&signal).unwrap());
+        let manifest = ingest(&upload, &directory.join("out"));
+        let peak = &manifest["measurements"]["loudness"]["sample_peak_dbfs"];
+        let expected = Reading::Value {
+            value: -HEADROOM_DB,
+        };
+        assert_near(&name, reading(peak), expected, SAMPLE_PEAK_TOLERANCE_DB);
+    }
+}
+
+#[test]
+#[ignore = "needs the toolbox's pinned tools; cargo xtask test-full runs it"]
+fn a_few_frames_make_a_base_or_are_refused_as_empty() {
+    for (rate, frames, accepted) in [
+        (44_100, 1, true),
+        (44_100, 32, true),
+        (48_000, 1, true),
+        (88_200, 1, true),
+        (88_201, 1, false),
+        (96_000, 1, false),
+        (96_000, 2, true),
+        (192_000, 1, false),
+        (192_000, 2, false),
+        (192_000, 3, true),
+    ] {
+        let name = format!("frames-{rate}-{frames}.wav");
+        let directory = scratch(&name);
+        let signal = Signal::sine(rate, frames, &[997.0, 1499.0], -3.0);
+        let upload = write(&directory, &name, &fixture_gen::wav_s16(&signal).unwrap());
+        let out = directory.join("out");
+        if accepted {
+            let manifest = ingest(&upload, &out);
+            let fingerprint = &manifest["measurements"]["fingerprint"];
+            assert_eq!(fingerprint["reason"], "too_short", "{name}");
+            continue;
+        }
+        cargo_bin_cmd!("athanor")
+            .arg("ingest")
+            .arg(&upload)
+            .arg("--out")
+            .arg(&out)
+            .assert()
+            .code(65);
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(out.join(MANIFEST)).unwrap()).unwrap();
+        assert_eq!(manifest["refusal"]["code"], "empty", "{name}");
     }
 }
 

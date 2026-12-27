@@ -122,11 +122,14 @@ pub(crate) fn make(
         ));
     }
 
-    let passthrough = matches!(input, Input::Int) && bits <= policy.bits && !resample;
+    let claims_too_little = bits <= policy.bits && report.exceeds_16_bits;
+    let passthrough =
+        matches!(input, Input::Int) && bits <= policy.bits && !report.exceeds_16_bits && !resample;
     if !passthrough {
         filters.push(format!("aresample=osf=s16:dither_method={}", policy.dither));
         let from = match input {
             Input::Float => "float".to_owned(),
+            Input::Int if claims_too_little => format!("over {bits}-bit"),
             Input::Int => format!("{bits}-bit"),
         };
         warnings.push(Notice::new(
@@ -163,6 +166,11 @@ pub(crate) fn make(
         seconds: started.elapsed().as_secs_f64(),
     };
     Ok((base, warnings))
+}
+
+// soxr rounds the resampled length to the nearest frame, so one or two frames at a high rate can round down to none
+pub(crate) fn keeps_a_frame(frames: u64, rate: u32, policy: &BasePolicy) -> bool {
+    2 * frames * u64::from(policy.sample_rate) >= u64::from(rate)
 }
 
 fn input_args(input: Input, rate: u32, channels: usize) -> Vec<String> {
@@ -217,19 +225,7 @@ fn resampled_peak(
         FFMPEG,
         &args,
         |stdin| feed(source, input, frames, stdin),
-        |stdout| {
-            let mut reader = BufReader::with_capacity(1 << 20, stdout);
-            let mut sample = [0_u8; 8];
-            let mut peak = 0.0_f64;
-            loop {
-                match reader.read_exact(&mut sample) {
-                    Ok(()) => peak = peak.max(f64::from_le_bytes(sample).abs()),
-                    Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
-                    Err(error) => return Err(error),
-                }
-            }
-            Ok(peak)
-        },
+        |stdout| peak_of(stdout),
     )?;
     if peak > 0.0 {
         return Ok(Reading::Value {
@@ -237,6 +233,25 @@ fn resampled_peak(
         });
     }
     Ok(Reading::absent(Absence::DigitalSilence))
+}
+
+fn peak_of(stdout: &mut dyn Read) -> io::Result<f64> {
+    let mut reader = BufReader::with_capacity(1 << 20, stdout);
+    let mut bytes = [0_u8; 8];
+    let mut peak = 0.0_f64;
+    loop {
+        match reader.read_exact(&mut bytes) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(peak),
+            Err(error) => return Err(error),
+        }
+        let sample = f64::from_le_bytes(bytes);
+        // `f64::max` ignores a NaN, so without this check a resample that overflowed would look like silence
+        if !sample.is_finite() {
+            return Err(io::Error::other("the resample gave a non-finite sample"));
+        }
+        peak = peak.max(sample.abs());
+    }
 }
 
 // Stops at probe's count, so a short tail probe accepted never reaches the end-of-stream error behind it
@@ -271,4 +286,25 @@ fn feed(source: &Path, input: Input, frames: u64, out: &mut dyn Write) -> io::Re
         out.write_all(&bytes)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peak(samples: &[f64]) -> io::Result<f64> {
+        let bytes: Vec<u8> = samples
+            .iter()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect();
+        peak_of(&mut bytes.as_slice())
+    }
+
+    #[test]
+    fn a_non_finite_resample_is_an_error_rather_than_silence() {
+        assert_eq!(peak(&[0.25, -0.5]).unwrap().to_bits(), 0.5_f64.to_bits());
+        for sample in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(peak(&[0.25, sample]).is_err(), "{sample}");
+        }
+    }
 }

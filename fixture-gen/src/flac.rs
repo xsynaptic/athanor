@@ -1,9 +1,10 @@
 use flacenc::bitsink::ByteSink;
-use flacenc::component::BitRepr;
+use flacenc::component::{BitRepr, Stream};
 use flacenc::error::Verify;
 use flacenc::source::MemSource;
 
 use crate::Error;
+use crate::ogg::{self, Packet};
 use crate::pcm::{Pcm, Samples};
 
 #[derive(Clone, Copy)]
@@ -22,7 +23,30 @@ pub(crate) enum Md5 {
     Wrong,
 }
 
+const STREAMINFO_OFFSET: usize = 8;
+
 pub(crate) fn flac(pcm: &Pcm, total_frames: TotalFrames, md5: Md5) -> Result<Vec<u8>, Error> {
+    written(&encode(pcm, total_frames, md5)?)
+}
+
+pub(crate) fn ogg_flac(pcm: &Pcm) -> Result<Vec<u8>, Error> {
+    let stream = encode(pcm, TotalFrames::Actual, Md5::Set)?;
+    let native = written(&stream)?;
+    let mut packets = Vec::new();
+    for index in 0..stream.frame_count() {
+        let frame = stream.frame(index).ok_or("FLAC stream lost a frame")?;
+        packets.push(Packet {
+            bytes: written(frame)?,
+            frames: frame.block_size(),
+        });
+    }
+    let streaminfo = native
+        .get(STREAMINFO_OFFSET..)
+        .ok_or("FLAC has no STREAMINFO")?;
+    ogg::ogg_flac(streaminfo, &packets)
+}
+
+fn encode(pcm: &Pcm, total_frames: TotalFrames, md5: Md5) -> Result<Stream, Error> {
     let Samples::Int { bits, values } = &pcm.samples else {
         return Err("FLAC stores integer samples only".into());
     };
@@ -49,8 +73,11 @@ pub(crate) fn flac(pcm: &Pcm, total_frames: TotalFrames, md5: Md5) -> Result<Vec
         Md5::Unset => stream.stream_info_mut().set_md5_digest(&[0; 16]),
         Md5::Wrong => stream.stream_info_mut().set_md5_digest(&[0x5a; 16]),
     }
+    Ok(stream)
+}
 
+fn written(component: &impl BitRepr) -> Result<Vec<u8>, Error> {
     let mut sink = ByteSink::new();
-    stream.write(&mut sink)?;
+    component.write(&mut sink)?;
     Ok(sink.into_inner())
 }

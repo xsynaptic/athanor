@@ -7,6 +7,7 @@
 mod fixtures;
 mod image;
 mod local_fixtures;
+mod soak;
 mod test_full;
 
 use std::env;
@@ -14,7 +15,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "usage: cargo xtask <check|fix|test-full|image|audit|fixtures|local-fixtures>";
+const USAGE: &str = "usage: cargo xtask <check|fix|test-full|image|audit|fixtures|local-fixtures|soak [seconds] [seed]>";
 
 const CHECK_STEPS: &[&[&str]] = &[
     &["fmt", "--all", "--check"],
@@ -52,7 +53,8 @@ const AUDIT_STEPS: &[&[&str]] = &[&["deny", "--locked", "check", "advisories", "
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
     let task = args.next();
-    if args.next().is_some() {
+    let options: Vec<String> = args.collect();
+    if !options.is_empty() && task.as_deref() != Some("soak") {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     }
@@ -63,6 +65,7 @@ fn main() -> ExitCode {
         Some("test-full") => test_full::run(),
         Some("image") => image::build(),
         Some("audit") => run_steps(AUDIT_STEPS),
+        Some("soak") => soak::run(&options),
         Some("fixtures") => fixtures::write(),
         Some("local-fixtures") => local_fixtures::cut(),
         Some(_) | None => {

@@ -10,8 +10,6 @@ targets = [
 unsound = "all"
 yanked = "deny"
 ignore = [
-    # Unmaintained, not unsound; lofty's compile-time macro, with no code in the binary
-    { id = "RUSTSEC-2024-0436", reason = "paste is a proc macro lofty expands at build time" },
     # heapless 0.8 through flacenc 0.5.1, which pins it; drop these once flacenc moves to 0.9.4 or later
     { id = "RUSTSEC-2026-0574", reason = "Dev-only via flacenc in fixture-gen; heapless::Vec of integers only, no untrusted input" },
     { id = "RUSTSEC-2026-0575", reason = "Dev-only via flacenc in fixture-gen; heapless::Vec of integers only, no untrusted input" },

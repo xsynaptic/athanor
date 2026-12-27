@@ -1,7 +1,8 @@
+mod fragments;
 mod source;
 
 use std::any::Any;
-use std::io::{self, Write};
+use std::io::{self, Seek, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 
@@ -21,6 +22,7 @@ use symphonia::core::codecs::audio::{
 };
 use symphonia::core::errors::Error as DecodeError;
 use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::well_known::FORMAT_ID_ISOMP4;
 use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
@@ -28,9 +30,16 @@ use symphonia_common::apple::audio::alac::MagicCookie;
 
 use crate::policy::DecodeBudget;
 
-use source::{ReadAt, ReadFailure};
+use source::{ReadAt, ReadBudget, ReadFailure};
 
+pub(crate) use fragments::past_id3v2;
 pub(crate) use source::Source;
+
+// Callers cap a job at 1 GB, and the densest tags known turn 32 MiB of file into about 880 MiB of memory
+const READ_LIMIT_MIB: u64 = 32;
+const READ_LIMIT: u64 = READ_LIMIT_MIB << 20;
+// Real codecs stop at 65,535 frames a packet, so this only catches made-up lengths; it allows about 64 MiB
+const MAX_PACKET_SAMPLES: u64 = 1 << 24;
 
 const LOSSY_CODECS: &[AudioCodecId] = &[
     CODEC_ID_AAC,
@@ -144,6 +153,8 @@ pub(crate) enum Halt {
     Failed(io::Error),
     // The file stopped decoding; a verdict for the upload, a fault for anything already accepted
     Stopped(Stop),
+    // This is not a `Stop` because those variants are part of the manifest's schema, which callers pin
+    ReadLimit,
 }
 
 impl From<Halt> for io::Error {
@@ -151,6 +162,7 @@ impl From<Halt> for io::Error {
         match halt {
             Halt::Failed(error) => error,
             Halt::Stopped(stop) => Self::other(format!("decode stopped: {stop:?}")),
+            Halt::ReadLimit => Self::other(over_read_limit()),
         }
     }
 }
@@ -164,6 +176,7 @@ pub(crate) struct Decoder {
     reader: Box<dyn FormatReader>,
     audio: Box<dyn AudioDecoder>,
     failure: ReadFailure,
+    reads: ReadBudget,
     track_id: u32,
     codec_id: AudioCodecId,
     claimed_frames: Option<u64>,
@@ -188,19 +201,24 @@ pub(crate) fn open(path: &Path, budget: Option<DecodeBudget>) -> io::Result<Open
 }
 
 fn open_source<Device: ReadAt + 'static>(
-    source: Source<Device>,
+    mut source: Source<Device>,
     budget: Option<DecodeBudget>,
 ) -> io::Result<Opened> {
     // Before the open, since a header of many chunks costs CPU in the reader's walk before any packet
     let started_cpu = thread_cpu_seconds();
     let mut header = Header::default();
     let failure = source.failure();
-    let opened = open_decoder(source, &failure, &mut header)?;
+    let length = source.length();
+    let fragments = fragments::header_bytes(&mut source, length, READ_LIMIT)?;
+    source.rewind()?;
+    let (source, reads) = source.limited(READ_LIMIT);
+    let opened = open_decoder(source, &failure, &reads, fragments, &mut header)?;
     let claimed_frames = header.claimed_frames;
     let decoder = opened.map(|(reader, audio, track_id, params)| Decoder {
         reader,
         audio,
         failure,
+        reads,
         track_id,
         codec_id: params.codec,
         claimed_frames,
@@ -255,6 +273,8 @@ type Parts = (
 fn open_decoder<Device: ReadAt + 'static>(
     source: Source<Device>,
     failure: &ReadFailure,
+    reads: &ReadBudget,
+    fragments: Option<u64>,
     header: &mut Header,
 ) -> io::Result<Result<Parts, Unopened>> {
     let stream = MediaSourceStream::new(Box::new(source), MediaSourceStreamOptions::default());
@@ -267,6 +287,11 @@ fn open_decoder<Device: ReadAt + 'static>(
         )
     });
     failure.check()?;
+    if reads.exceeded() {
+        return Ok(Err(Unopened::UnknownFormat {
+            detail: over_read_limit(),
+        }));
+    }
     let format = match probed {
         Ok(Ok(format)) => format,
         Ok(Err(error)) => {
@@ -277,6 +302,11 @@ fn open_decoder<Device: ReadAt + 'static>(
         Err(detail) => return Ok(Err(Unopened::Panicked { detail })),
     };
     header.container = Some(format.format_info().short_name);
+    if format.format_info().format == FORMAT_ID_ISOMP4
+        && let Some(detail) = fragments_refused(fragments, reads.spent())
+    {
+        return Ok(Err(Unopened::UnknownFormat { detail }));
+    }
 
     let Some(track) = format.default_track(TrackType::Audio) else {
         return Ok(Err(Unopened::NoAudioTrack));
@@ -302,6 +332,14 @@ fn open_decoder<Device: ReadAt + 'static>(
 
     if LOSSY_CODECS.contains(&params.codec) {
         return Ok(Err(Unopened::LossyCodec));
+    }
+    // Symphonia's PCM decoder allocates the packet length from the header as soon as it is created, so a tiny file could ask for gigabytes
+    let packet_frames = params.max_frames_per_packet.unwrap_or_default();
+    let channels = header.channels.unwrap_or(1) as u64;
+    if packet_frames.saturating_mul(channels) > MAX_PACKET_SAMPLES {
+        return Ok(Err(Unopened::NoDecoder {
+            detail: format!("claims {packet_frames} frames in one packet"),
+        }));
     }
     let made = guarded(|| {
         symphonia::default::get_codecs()
@@ -350,6 +388,7 @@ impl Decoder {
                 self.reader.as_mut(),
                 self.audio.as_mut(),
                 self.track_id,
+                &self.reads,
                 &mut self.packet_bytes,
             )?
             else {
@@ -364,6 +403,9 @@ impl Decoder {
             Ok(Some((spec, frames, format)))
         });
         self.failure.check().map_err(Halt::Failed)?;
+        if self.reads.exceeded() {
+            return Err(Halt::ReadLimit);
+        }
         let (spec, frames, format) = match decoded {
             Ok(Ok(Some(chunk))) => chunk,
             Ok(Ok(None)) => return Ok(None),
@@ -432,9 +474,12 @@ fn next_buffer<'decoder>(
     format: &mut dyn FormatReader,
     decoder: &'decoder mut dyn AudioDecoder,
     track_id: u32,
+    reads: &ReadBudget,
     packet_bytes: &mut u64,
 ) -> Result<Option<GenericAudioBufferRef<'decoder>>, DecodeError> {
     loop {
+        // The budget starts over for each packet, so skipping another track's packets does not use it up
+        reads.renew();
         let Some(packet) = format.next_packet()? else {
             return Ok(None);
         };
@@ -472,6 +517,19 @@ fn copy_interleaved(
             SampleFormat::Int
         }
     }
+}
+
+// Fragment headers stay in memory beside what the open read, so the two share one limit
+fn fragments_refused(fragments: Option<u64>, opening: u64) -> Option<String> {
+    let Some(fragments) = fragments else {
+        return Some("the MP4 does not start with `ftyp`".to_owned());
+    };
+    (opening + fragments > READ_LIMIT)
+        .then(|| format!("the MP4's headers take more than {READ_LIMIT_MIB} MiB"))
+}
+
+pub(crate) fn over_read_limit() -> String {
+    format!("one step of reading the file took more than {READ_LIMIT_MIB} MiB")
 }
 
 // Symphonia's own arithmetic overflows on some malformed headers; only its calls are guarded, so a panic in ours stays a bug
